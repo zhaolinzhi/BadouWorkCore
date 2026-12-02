@@ -976,3 +976,244 @@ async fn read_paths_sync_the_user_workspace_once() {
     service.ensure_user_workspace_synced(USER_ALICE).await.unwrap();
     assert!(service.get_note(&note.id, USER_ALICE).await.is_ok());
 }
+
+// ── 摘要（preview）派生 ───────────────────────────────────────────
+
+#[tokio::test]
+async fn create_note_derives_summary_from_content() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "# 标题\n\n这是正文的第一句话。".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(note.summary.as_deref(), Some("标题 这是正文的第一句话。"));
+}
+
+#[tokio::test]
+async fn create_note_keeps_an_explicit_summary() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "正文内容".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: Some("手写摘要".into()),
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(note.summary.as_deref(), Some("手写摘要"));
+}
+
+#[tokio::test]
+async fn create_note_with_empty_body_stores_no_summary() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "   ".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(note.summary, None);
+}
+
+#[tokio::test]
+async fn update_note_rederives_summary_when_content_changes() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "旧内容".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(note.summary.as_deref(), Some("旧内容"));
+
+    let updated = service
+        .update_note(
+            &note.id,
+            UpdateNoteRequest {
+                title: None,
+                content: Some("新内容".into()),
+                notebook_id: None,
+                tags: None,
+                summary: None,
+                star: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.summary.as_deref(), Some("新内容"));
+}
+
+#[tokio::test]
+async fn update_note_without_content_keeps_summary() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "旧内容".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+
+    let updated = service
+        .update_note(
+            &note.id,
+            UpdateNoteRequest {
+                title: Some("新标题".into()),
+                content: None,
+                notebook_id: None,
+                tags: None,
+                summary: None,
+                star: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.summary.as_deref(), Some("旧内容"));
+}
+
+#[tokio::test]
+async fn update_note_explicit_null_clears_summary() {
+    let (service, _ws, _tmp) = setup().await;
+    let note = service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "T".into(),
+                content: "旧内容".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+
+    let updated = service
+        .update_note(
+            &note.id,
+            UpdateNoteRequest {
+                title: None,
+                content: None,
+                notebook_id: None,
+                tags: None,
+                summary: Some(None),
+                star: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.summary, None);
+}
+
+#[tokio::test]
+async fn list_notes_returns_the_derived_preview() {
+    let (service, _ws, _tmp) = setup().await;
+    service
+        .create_note(
+            "",
+            CreateNoteRequest {
+                title: "第一篇".into(),
+                content: "第一篇笔记的正文内容".into(),
+                notebook_id: None,
+                tags: vec![],
+                summary: None,
+            },
+            TEST_USER,
+        )
+        .await
+        .unwrap();
+
+    let notes = service
+        .list_notes_filtered(&ListNotesQuery::default(), TEST_USER)
+        .await
+        .unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].summary.as_deref(), Some("第一篇笔记的正文内容"));
+}
+
+// ── 预览摘要回填 ─────────────────────────────────────────────────
+
+#[tokio::test]
+async fn reconcile_backfills_a_missing_summary() {
+    let (sync, note_repo, tmp) = sync_fixture().await;
+    seed_note(&note_repo, &tmp, "nt_backfill", "backfill.md", TEST_USER).await;
+
+    // Before reconcile the row has no summary.
+    let before = note_repo
+        .get_by_id("nt_backfill", TEST_USER)
+        .await
+        .unwrap()
+        .expect("found");
+    assert_eq!(before.summary, None);
+
+    sync.reconcile_for(TEST_USER).await.unwrap();
+
+    let after = note_repo
+        .get_by_id("nt_backfill", TEST_USER)
+        .await
+        .unwrap()
+        .expect("found");
+    assert_eq!(after.summary.as_deref(), Some("body"));
+    assert_eq!(
+        after.updated_at, before.updated_at,
+        "the backfill must not reorder the note list"
+    );
+}
+
+#[tokio::test]
+async fn reconcile_leaves_an_existing_summary_alone() {
+    let (sync, note_repo, tmp) = sync_fixture().await;
+    seed_note(&note_repo, &tmp, "nt_kept", "kept.md", TEST_USER).await;
+    note_repo
+        .set_summary("nt_kept", TEST_USER, Some("手写摘要".into()))
+        .await
+        .unwrap();
+
+    sync.reconcile_for(TEST_USER).await.unwrap();
+
+    let after = note_repo.get_by_id("nt_kept", TEST_USER).await.unwrap().expect("found");
+    assert_eq!(after.summary.as_deref(), Some("手写摘要"));
+}

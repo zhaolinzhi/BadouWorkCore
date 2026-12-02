@@ -11,6 +11,7 @@ use aionui_db::{
     SqliteNotebookRepository, SqlitePool, UpdateNoteParams, UpdateNotebookParams,
 };
 
+use crate::assets::AssetStore;
 use crate::error::NotebookError;
 use crate::file_store::MdFileStore;
 use crate::sync::WorkspaceSync;
@@ -22,6 +23,8 @@ pub struct NotebookService {
     note_repo: Arc<dyn INoteRepository>,
     tag_repo: Arc<dyn ITagRepository>,
     file_store: MdFileStore,
+    /// 笔记图片的落盘存储(`<用户笔记目录>/assets/<note_id>/`)。
+    asset_store: AssetStore,
     /// 保留当前 notebook 模块绑定的工作区配置，便于在 service 层做路径/作用域决策。
     /// 实际写入路径目前由 `file_store` 解析，因此该字段暂未被直接读取。
     #[allow(dead_code)]
@@ -50,11 +53,13 @@ impl NotebookService {
             notebook_repo.clone(),
             tag_repo.clone(),
         );
+        let asset_store = AssetStore::new(workspace.root.clone());
         Self {
             notebook_repo,
             note_repo,
             tag_repo,
             file_store,
+            asset_store,
             workspace,
             pool,
             sync,
@@ -222,7 +227,7 @@ impl NotebookService {
             file_path: file_path.clone(),
             title,
             notebook_id: effective_notebook_id,
-            summary: req.summary.clone(),
+            summary: resolve_summary_for_create(&req.summary, &req.content),
             star: 0,
             user_id: user_id.to_owned(),
             created_at: now,
@@ -360,10 +365,8 @@ impl NotebookService {
             None => existing.notebook_id.clone(),
         };
 
-        let resolved_summary: Option<String> = match &req.summary {
-            Some(opt) => opt.clone(),
-            None => existing.summary.clone(),
-        };
+        let resolved_summary: Option<String> =
+            resolve_summary_for_update(&req.summary, req.content.as_deref(), existing.summary.as_deref());
 
         // Only rewrite the file when content is provided. Metadata-only
         // updates touch SQLite only — the file body is opaque.
@@ -407,7 +410,38 @@ impl NotebookService {
             .ok_or_else(|| NotebookError::NoteNotFound(id.to_owned()))?;
         self.note_repo.delete(id, user_id).await?;
         let _ = self.file_store.delete(&row.file_path, user_id).await;
+        // 笔记没了,它下面的图片也一并清掉(目录不存在时是 noop)。
+        let _ = self.asset_store.remove_note_assets(user_id, id).await;
         Ok(())
+    }
+
+    // ── 笔记图片 ──────────────────────────────────────────────────
+
+    /// 保存一张笔记图片,返回正文里该用的相对路径 `assets/<noteId>/<file>`。
+    ///
+    /// 笔记必须存在且属于当前账号 —— 否则一张图就可能挂到别人的笔记名下。
+    pub async fn save_note_asset(
+        &self,
+        user_id: &str,
+        note_id: &str,
+        original_name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, NotebookError> {
+        self.note_repo
+            .get_by_id(note_id, user_id)
+            .await?
+            .ok_or_else(|| NotebookError::NoteNotFound(note_id.to_owned()))?;
+        self.asset_store.save(user_id, note_id, original_name, bytes).await
+    }
+
+    /// 读取一张笔记图片的字节。
+    pub async fn read_note_asset(
+        &self,
+        user_id: &str,
+        note_id: &str,
+        file_name: &str,
+    ) -> Result<Vec<u8>, NotebookError> {
+        self.asset_store.read(user_id, note_id, file_name).await
     }
 
     /// 切换笔记星标状态（0 ↔ 1），返回最新状态。
@@ -461,8 +495,38 @@ impl NotebookService {
     }
 }
 
-// ── Row → response 转换辅助函数 ──────────────────────────────────
+/// 决定新建笔记时写入的 `summary`。
+///
+/// `CreateNoteRequest.summary` 是 `Option<String>`：给出了非空值就用它；
+/// 没给（或给的是空串）就从正文派生一个预览。
+fn resolve_summary_for_create(requested: &Option<String>, content: &str) -> Option<String> {
+    match requested {
+        Some(s) if !s.trim().is_empty() => Some(s.clone()),
+        _ => crate::preview::derive_summary(content),
+    }
+}
 
+/// 决定更新笔记时写入的 `summary`。
+///
+/// `UpdateNoteRequest.summary` 是三态的：
+/// - `Some(Some(s))`：调用方明确给出的值，直接采用；
+/// - `Some(None)`：显式清空；
+/// - `None`：请求里没给。这次改了正文就从新正文派生；连正文都没改就保留原值。
+fn resolve_summary_for_update(
+    requested: &Option<Option<String>>,
+    new_content: Option<&str>,
+    existing: Option<&str>,
+) -> Option<String> {
+    match requested {
+        Some(explicit) => explicit.clone(),
+        None => match new_content {
+            Some(content) => crate::preview::derive_summary(content),
+            None => existing.map(str::to_owned),
+        },
+    }
+}
+
+// ── Row → response 转换辅助函数 ──────────────────────────────────
 /// 将 `NotebookRow` 转换为对外的 `NotebookResponse`。
 fn to_notebook_response(row: &NotebookRow) -> NotebookResponse {
     NotebookResponse {

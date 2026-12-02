@@ -115,6 +115,11 @@ impl WorkspaceSync {
             Err(e) => warn!(error = %e, "sync: orphan tag cleanup failed"),
         }
 
+        // 6. 回填预览摘要。失败不影响对齐结果。
+        if let Err(e) = self.backfill_summaries(user_id).await {
+            warn!(user_id = %user_id, error = %e, "sync: 预览摘要回填失败，继续本次对齐");
+        }
+
         info!(
             user_id = %user_id,
             removed = report.removed,
@@ -124,6 +129,44 @@ impl WorkspaceSync {
         );
 
         Ok(report)
+    }
+
+    /// 给 `summary` 仍为空的笔记补上前 20 个字符的预览。
+    ///
+    /// 只处理该账号自己的行、且只读 `summary IS NULL` 的那些行——所以这是一次性
+    /// 的动作，补过之后不会再读一遍正文。只写 `summary`，不碰 `updated_at`，
+    /// 否则笔记列表的排序会被悄悄打乱。
+    async fn backfill_summaries(&self, user_id: &str) -> Result<usize, NotebookError> {
+        let missing = self.note_repo.list_missing_summary(user_id).await?;
+        if missing.is_empty() {
+            return Ok(0);
+        }
+
+        let mut filled = 0usize;
+        for (id, file_path) in missing {
+            let content = match self.file_store.read(&file_path, user_id).await {
+                Ok(content) => content,
+                Err(e) => {
+                    warn!(note_id = %id, error = %e, "sync: 预览回填读取正文失败，跳过该行");
+                    continue;
+                }
+            };
+            let Some(summary) = crate::preview::derive_summary(&content) else {
+                // 正文里没有可预览的文本，保持 NULL。
+                continue;
+            };
+            match self.note_repo.set_summary(&id, user_id, Some(summary)).await {
+                Ok(()) => filled += 1,
+                Err(e) => {
+                    warn!(note_id = %id, error = %e, "sync: 预览回填写入失败，跳过该行");
+                }
+            }
+        }
+
+        if filled > 0 {
+            info!(user_id = %user_id, filled, "sync: 已回填笔记预览摘要");
+        }
+        Ok(filled)
     }
 
     /// 把还留在旧位置的正文搬到 `user_id` 自己的目录。

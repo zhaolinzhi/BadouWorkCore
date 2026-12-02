@@ -177,6 +177,30 @@ impl INoteRepository for SqliteNoteRepository {
         Ok(rows)
     }
 
+    async fn list_missing_summary(&self, user_id: &str) -> Result<Vec<(String, String)>, DbError> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT id, file_path FROM notes WHERE user_id = ? AND summary IS NULL")
+                .bind(user_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows)
+    }
+
+    async fn set_summary(&self, id: &str, user_id: &str, summary: Option<String>) -> Result<(), DbError> {
+        // Deliberately does NOT touch updated_at: the note list is ordered by
+        // it, and a backfill must not reshuffle the user's list.
+        let result = sqlx::query("UPDATE notes SET summary = ? WHERE id = ? AND user_id = ?")
+            .bind(summary.as_deref())
+            .bind(id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("note '{id}'")));
+        }
+        Ok(())
+    }
+
     async fn upsert_by_file_path(&self, row: &NoteRow) -> Result<NoteRow, DbError> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -439,6 +463,65 @@ mod tests {
 
         let paths = repo.list_all_paths(USER).await.unwrap();
         assert_eq!(paths.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn list_missing_summary_returns_only_null_summary_rows() {
+        let (repo, _db) = setup().await;
+        let mut with_summary = make_row("nt_a", "notes/nt_a.md", None);
+        with_summary.summary = Some("has preview".into());
+        repo.insert(&with_summary).await.unwrap();
+
+        let mut without_summary = make_row("nt_b", "notes/nt_b.md", None);
+        without_summary.summary = None;
+        repo.insert(&without_summary).await.unwrap();
+
+        let missing = repo.list_missing_summary(USER).await.unwrap();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].0, "nt_b");
+        assert_eq!(missing[0].1, "notes/nt_b.md");
+    }
+
+    #[tokio::test]
+    async fn list_missing_summary_is_scoped_by_user() {
+        let (repo, _db) = setup().await;
+        let mut row = make_row("nt_a", "notes/nt_a.md", None);
+        row.summary = None;
+        row.user_id = "user_bob".into();
+        repo.insert(&row).await.unwrap();
+
+        let missing = repo.list_missing_summary(USER).await.unwrap();
+        assert!(missing.is_empty(), "user A must not see user B's notes");
+    }
+
+    #[tokio::test]
+    async fn set_summary_updates_summary_without_touching_updated_at() {
+        let (repo, _db) = setup().await;
+        let mut row = make_row("nt_a", "notes/nt_a.md", None);
+        row.summary = None;
+        repo.insert(&row).await.unwrap();
+        let before = repo.get_by_id("nt_a", USER).await.unwrap().expect("found");
+
+        repo.set_summary("nt_a", USER, Some("preview".into())).await.unwrap();
+
+        let after = repo.get_by_id("nt_a", USER).await.unwrap().expect("found");
+        assert_eq!(after.summary.as_deref(), Some("preview"));
+        assert_eq!(
+            after.updated_at, before.updated_at,
+            "set_summary must not bump updated_at — the note list is ordered by it"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_summary_reports_not_found_for_another_user() {
+        let (repo, _db) = setup().await;
+        repo.insert(&make_row("nt_a", "notes/nt_a.md", None)).await.unwrap();
+
+        let err = repo
+            .set_summary("nt_a", "user_bob", Some("hijack".into()))
+            .await
+            .expect_err("must not touch another user's note");
+        assert!(matches!(err, DbError::NotFound(_)), "got: {err:?}");
     }
 
     #[tokio::test]

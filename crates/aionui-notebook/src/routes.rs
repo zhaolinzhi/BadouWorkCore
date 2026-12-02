@@ -4,10 +4,12 @@ use axum::Json;
 use axum::Router;
 use axum::extract::Query;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Extension, Json as ExtJson, Path, State};
+use axum::extract::{DefaultBodyLimit, Extension, Json as ExtJson, Multipart, Path, State};
 use axum::http::StatusCode;
+use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
+use tower_http::limit::RequestBodyLimitLayer;
 
 use aionui_api_types::{
     ApiResponse, CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse,
@@ -15,6 +17,7 @@ use aionui_api_types::{
 };
 use aionui_auth::CurrentUser;
 use aionui_common::ApiError;
+use aionui_common::constants::UPLOAD_MAX_SIZE;
 use aionui_db::DbError;
 use serde::Serialize;
 
@@ -76,6 +79,14 @@ struct NoteListResponse {
 /// 这一步由 service 的读路径内部完成（`ensure_user_workspace_synced`），
 /// 同一个账号只对齐一次，路由本身不需要额外处理。
 pub fn notebook_routes(state: NotebookRouterState) -> Router {
+    // 上传路由自带 body 上限(30MB):先关掉全局的 DefaultBodyLimit(否则
+    // Multipart 会被全局的 10MB 掐断),再压上 RequestBodyLimitLayer。
+    let upload_router = Router::new()
+        .route("/api/notes/{id}/assets", post(upload_note_asset))
+        .layer(DefaultBodyLimit::disable())
+        .layer(RequestBodyLimitLayer::new(UPLOAD_MAX_SIZE))
+        .with_state(state.clone());
+
     Router::new()
         // Notebooks
         .route("/api/notebooks", get(list_notebooks).post(create_notebook))
@@ -92,9 +103,12 @@ pub fn notebook_routes(state: NotebookRouterState) -> Router {
         .route("/api/notes/{id}", get(get_note).put(update_note).delete(delete_note))
         .route("/api/notes/{id}/raw", get(get_note_raw))
         .route("/api/notes/{id}/star", post(toggle_star))
+        // 笔记图片:按正文里的相对路径取回。
+        .route("/api/notes/assets/{note_id}/{file_name}", get(get_note_asset))
         // Tags
         .route("/api/tags", get(list_tags))
         .with_state(state)
+        .merge(upload_router)
 }
 
 // ── Notebook 路由处理器 ──────────────────────────────────────────
@@ -265,4 +279,91 @@ async fn list_tags(
 ) -> Result<Json<ApiResponse<TagsListResponse>>, ApiError> {
     let tags = state.service.list_tags(&user.id).await?;
     Ok(Json(ApiResponse::ok(tags)))
+}
+
+// ── 笔记图片 ────────────────────────────────────────────────────
+
+/// 图片扩展名 → Content-Type。
+fn image_content_type(file_name: &str) -> &'static str {
+    match file_name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()) {
+        Some(ext) if ext == "png" => "image/png",
+        Some(ext) if ext == "jpg" || ext == "jpeg" => "image/jpeg",
+        Some(ext) if ext == "gif" => "image/gif",
+        Some(ext) if ext == "webp" => "image/webp",
+        Some(ext) if ext == "svg" => "image/svg+xml",
+        Some(ext) if ext == "bmp" => "image/bmp",
+        _ => "application/octet-stream",
+    }
+}
+
+/// `POST /api/notes/{id}/assets` — 上传一张笔记图片。
+///
+/// multipart 字段名 `file`(与 Vditor 的 `upload.fieldName` 一致)。图片落盘到
+/// `<用户笔记目录>/assets/<note_id>/`,文件名由后端生成,响应里给的是**正文
+/// 相对路径** `assets/<note_id>/<file>` —— 正文里存它,渲染时再拼成 URL。
+async fn upload_note_asset(
+    State(state): State<NotebookRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> Result<(StatusCode, Json<ApiResponse<String>>), ApiError> {
+    let mut file_data: Option<Vec<u8>> = None;
+    let mut file_name: Option<String> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::BadRequest(format!("multipart error: {e}")))?
+    {
+        if field.name().unwrap_or("") != "file" {
+            continue;
+        }
+        // `file_name()` 只在字段元数据上 —— 读 body 之前就要取。
+        file_name = field.file_name().map(|name| name.to_owned());
+        file_data = Some(
+            field
+                .bytes()
+                .await
+                .map_err(|e| ApiError::BadRequest(format!("failed to read file: {e}")))?
+                .to_vec(),
+        );
+    }
+
+    let file_data = file_data.ok_or_else(|| ApiError::BadRequest("missing 'file' field".to_owned()))?;
+    let file_name = file_name.ok_or_else(|| ApiError::BadRequest("missing file name".to_owned()))?;
+
+    let rel_path = state
+        .service
+        .save_note_asset(&user.id, &id, &file_name, file_data)
+        .await?;
+    Ok((StatusCode::CREATED, Json(ApiResponse::ok(rel_path))))
+}
+
+/// `GET /api/notes/assets/{note_id}/{file_name}` — 取回一张笔记图片。
+///
+/// 路径里的两段都做白名单校验(`assets.rs::AssetStore::validate`),越界的请求
+/// 直接 400 —— 不给"猜路径"留口子。
+async fn get_note_asset(
+    State(state): State<NotebookRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path((note_id, file_name)): Path<(String, String)>,
+) -> Result<axum::response::Response, ApiError> {
+    let bytes = match state.service.read_note_asset(&user.id, &note_id, &file_name).await {
+        Ok(bytes) => bytes,
+        Err(NotebookError::FileNotFound(_)) => {
+            return Err(ApiError::NotFound("asset not found".into()));
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let content_type = image_content_type(&file_name);
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            // 文件名是内容唯一的 uuid,变了就是新图 —— 可以永久缓存。
+            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response())
 }

@@ -34,7 +34,8 @@ use aionui_mcp::{
     McpConfigService, McpConnectionTestService, McpRouterState, McpSyncService, OpencodeAdapter, QwenAdapter,
 };
 use aionui_notebook::{
-    file_store::MdFileStore, service::NotebookService, state::NotebookRouterState, workspace::WorkspaceConfig,
+    assets::AssetStore, file_store::MdFileStore, service::NotebookService, state::NotebookRouterState,
+    workspace::WorkspaceConfig,
 };
 use aionui_office::{ConversionService, OfficeRouterState, OfficecliWatchManager, ProxyService};
 use aionui_project::ProjectRouterState;
@@ -918,6 +919,7 @@ pub fn build_notebook_state(services: &AppServices) -> NotebookRouterState {
         service,
         workspace,
         file_store,
+        asset_store: Arc::new(AssetStore::new(workspace_root.clone())),
     }
 }
 
