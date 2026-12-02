@@ -7,13 +7,16 @@
 //! summary, star, timestamps). The MD file IS the body — no embedded
 //! metadata block.
 
+pub mod assets;
 pub mod error;
 pub mod file_store;
+pub mod preview;
 pub mod routes;
 pub mod service;
 pub mod state;
 pub mod sync;
 pub mod workspace;
 
+pub use assets::AssetStore;
 pub use routes::notebook_routes;
 pub use state::NotebookRouterState;

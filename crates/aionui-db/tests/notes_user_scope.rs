@@ -431,3 +431,31 @@ async fn note_tags_are_scoped_while_the_tag_vocabulary_stays_global() {
 
     repos.db.close().await;
 }
+
+#[tokio::test]
+async fn note_summary_backfill_is_user_scoped() {
+    let repos = setup().await;
+    repos
+        .note
+        .insert(&note_row("nt_a", "notes/nt_a.md", USER_ALICE))
+        .await
+        .unwrap();
+
+    // Alice's row is a backfill candidate; Bob's view must not include it.
+    let alice_view = repos.note.list_missing_summary(USER_ALICE).await.unwrap();
+    assert_eq!(alice_view.len(), 1);
+    assert_eq!(alice_view[0].0, "nt_a");
+
+    let bob_view = repos.note.list_missing_summary(USER_BOB).await.unwrap();
+    assert!(bob_view.is_empty(), "user B must not see user A's notes");
+
+    // And Bob must not be able to write to Alice's row.
+    let err = repos
+        .note
+        .set_summary("nt_a", USER_BOB, Some("hijack".into()))
+        .await
+        .expect_err("must not touch another user's note");
+    assert!(matches!(err, aionui_db::DbError::NotFound(_)), "got: {err:?}");
+
+    repos.db.close().await;
+}

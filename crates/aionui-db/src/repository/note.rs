@@ -66,6 +66,18 @@ pub trait INoteRepository: Send + Sync {
     async fn list_all_paths(&self, user_id: &str) -> Result<Vec<(String, String, i64)>, DbError>;
     // (id, file_path, updated_at)
 
+    /// All notes of one account whose `summary` is still NULL, as
+    /// `(id, file_path)` pairs. Used by sync to backfill previews for
+    /// notes created before the preview column was populated.
+    async fn list_missing_summary(&self, user_id: &str) -> Result<Vec<(String, String)>, DbError>;
+
+    /// Set `summary` on one note WITHOUT touching `updated_at`.
+    ///
+    /// Used by the sync backfill. The note list is ordered by `updated_at`
+    /// DESC, so bumping it here would silently reshuffle the user's list.
+    /// Returns `DbError::NotFound` if absent or owned by another user.
+    async fn set_summary(&self, id: &str, user_id: &str, summary: Option<String>) -> Result<(), DbError>;
+
     /// Upsert by `file_path`. Used by sync when ingesting a new file.
     /// Returns the resulting `NoteRow` after insert.
     async fn upsert_by_file_path(&self, row: &NoteRow) -> Result<NoteRow, DbError>;
