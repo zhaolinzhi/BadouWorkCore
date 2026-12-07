@@ -10,6 +10,7 @@
 
 pub mod chunk_store;
 pub mod error;
+pub mod stt;
 pub mod workspace;
 
 pub use chunk_store::ChunkStore;
