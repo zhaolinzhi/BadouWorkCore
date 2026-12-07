@@ -1,0 +1,14 @@
+#![warn(clippy::disallowed_types)]
+
+//! Meeting recording storage: SQLite for metadata, files on disk for audio.
+//!
+//! A recording owns an ordered list of audio chunks (≤50 s MediaRecorder
+//! slices). The audio bytes live under the workspace
+//! `users/<user_dir>/<recording_id>/chunks/`; SQLite holds only metadata and
+//! the transcribed text, with `recording_chunks.file_path` holding a path
+//! relative to the recording directory.
+
+pub mod error;
+pub mod workspace;
+
+pub use workspace::WorkspaceConfig;
