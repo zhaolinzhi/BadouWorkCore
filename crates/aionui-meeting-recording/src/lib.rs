@@ -10,8 +10,10 @@
 
 pub mod chunk_store;
 pub mod error;
+pub mod service;
 pub mod stt;
 pub mod workspace;
 
 pub use chunk_store::ChunkStore;
+pub use service::MeetingRecordingService;
 pub use workspace::WorkspaceConfig;

@@ -1,0 +1,334 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
+use aionui_api_types::{
+    CreateRecordingRequest, CreateRecordingResponse, MeetingRecordingResponse, RecordingChunkResponse,
+    TranscribeRecordingResponse,
+};
+use aionui_common::{generate_prefixed_id, now_ms};
+use aionui_db::IMeetingRecordingRepository;
+use aionui_db::models::{MeetingRecordingRow, RecordingChunkRow};
+use aionui_system::client_pref::ClientPrefService;
+
+use crate::chunk_store::{ChunkStore, extension_for_mime};
+use crate::error::MeetingRecordingError;
+use crate::stt::{RecordingSttConfig, TranscribeOutcome, extract_webm_header, repair_webm_chunk, transcribe_bytes};
+use crate::workspace::WorkspaceConfig;
+
+/// 会议录音的业务逻辑。
+///
+/// service 不 import axum —— 请求响应转换在 `routes.rs`。
+#[derive(Clone)]
+pub struct MeetingRecordingService {
+    repo: Arc<dyn IMeetingRecordingRepository>,
+    chunk_store: ChunkStore,
+    workspace: WorkspaceConfig,
+    client_pref: ClientPrefService,
+    /// 已被请求取消的录音 id。转写 walker 在片与片之间检查它。
+    cancelled: Arc<Mutex<HashSet<String>>>,
+}
+
+impl MeetingRecordingService {
+    pub fn new(
+        repo: Arc<dyn IMeetingRecordingRepository>,
+        chunk_store: ChunkStore,
+        workspace: WorkspaceConfig,
+        client_pref: ClientPrefService,
+    ) -> Self {
+        Self {
+            repo,
+            chunk_store,
+            workspace,
+            client_pref,
+            cancelled: Arc::new(Mutex::new(HashSet::new())),
+        }
+    }
+
+    // ── 读 ────────────────────────────────────────────────────────
+
+    /// 列出某账号的全部录音（含每片的转写状态）。
+    pub async fn list_recordings(&self, user_id: &str) -> Result<Vec<MeetingRecordingResponse>, MeetingRecordingError> {
+        let recordings = self.repo.list_recordings(user_id).await?;
+        let mut out = Vec::with_capacity(recordings.len());
+        for row in recordings {
+            out.push(self.build_response(&row).await?);
+        }
+        Ok(out)
+    }
+
+    /// 取某条录音（含每片的转写状态）。
+    pub async fn get_recording(
+        &self,
+        id: &str,
+        user_id: &str,
+    ) -> Result<MeetingRecordingResponse, MeetingRecordingError> {
+        let row = self
+            .repo
+            .get_recording(id, user_id)
+            .await?
+            .ok_or_else(|| MeetingRecordingError::RecordingNotFound(id.to_owned()))?;
+        self.build_response(&row).await
+    }
+
+    async fn build_response(
+        &self,
+        row: &MeetingRecordingRow,
+    ) -> Result<MeetingRecordingResponse, MeetingRecordingError> {
+        let chunks = self.repo.list_chunks(&row.id, &row.user_id).await?;
+        Ok(MeetingRecordingResponse {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            mime_type: row.mime_type.clone(),
+            duration_ms: row.duration_ms,
+            chunks: chunks
+                .iter()
+                .map(|c| RecordingChunkResponse {
+                    index: c.chunk_index,
+                    duration_ms: c.duration_ms,
+                    status: c.status.clone(),
+                    transcription: c.transcription.clone(),
+                    error: c.error.clone(),
+                })
+                .collect(),
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        })
+    }
+
+    // ── 写 ────────────────────────────────────────────────────────
+
+    /// 建一条录音记录。音频切片随后逐片上传。
+    pub async fn create_recording(
+        &self,
+        req: CreateRecordingRequest,
+        user_id: &str,
+    ) -> Result<CreateRecordingResponse, MeetingRecordingError> {
+        if req.name.trim().is_empty() {
+            return Err(MeetingRecordingError::InvalidRequest(
+                "recording name must not be empty".into(),
+            ));
+        }
+        let now = now_ms();
+        let row = MeetingRecordingRow {
+            id: generate_prefixed_id("mr"),
+            name: req.name.trim().to_owned(),
+            mime_type: req.mime_type.clone(),
+            duration_ms: req.duration_ms.max(0),
+            user_id: user_id.to_owned(),
+            created_at: now,
+            updated_at: now,
+        };
+        self.repo.insert_recording(&row).await?;
+        Ok(CreateRecordingResponse { id: row.id })
+    }
+
+    /// 上传一片音频：落盘 + 写库。
+    ///
+    /// 同一片重复上传会覆盖磁盘文件，但库里已存在 `(recording_id, chunk_index)`
+    /// 时报冲突 —— 前端不应该重复上传同一片。
+    pub async fn upload_chunk(
+        &self,
+        recording_id: &str,
+        chunk_index: i64,
+        user_id: &str,
+        bytes: Vec<u8>,
+    ) -> Result<RecordingChunkResponse, MeetingRecordingError> {
+        let recording = self
+            .repo
+            .get_recording(recording_id, user_id)
+            .await?
+            .ok_or_else(|| MeetingRecordingError::RecordingNotFound(recording_id.to_owned()))?;
+
+        let extension = extension_for_mime(&recording.mime_type);
+        let file_path = self
+            .chunk_store
+            .save(user_id, recording_id, chunk_index, &extension, bytes)
+            .await?;
+
+        let existing = self.repo.list_chunks(recording_id, user_id).await?;
+        if existing.iter().any(|c| c.chunk_index == chunk_index) {
+            return Err(MeetingRecordingError::DuplicateChunk(format!(
+                "chunk {chunk_index} of {recording_id}"
+            )));
+        }
+
+        let now = now_ms();
+        let row = RecordingChunkRow {
+            id: generate_prefixed_id("rc"),
+            recording_id: recording_id.to_owned(),
+            chunk_index,
+            file_path,
+            duration_ms: 0,
+            transcription: None,
+            raw: None,
+            status: "pending".into(),
+            error: None,
+            user_id: user_id.to_owned(),
+            created_at: now,
+            updated_at: now,
+        };
+        self.repo.insert_chunk(&row).await?;
+
+        Ok(RecordingChunkResponse {
+            index: row.chunk_index,
+            duration_ms: row.duration_ms,
+            status: row.status.clone(),
+            transcription: None,
+            error: None,
+        })
+    }
+
+    /// 读取一片音频的字节。
+    pub async fn read_chunk(
+        &self,
+        recording_id: &str,
+        chunk_index: i64,
+        user_id: &str,
+    ) -> Result<(Vec<u8>, String), MeetingRecordingError> {
+        let recording = self
+            .repo
+            .get_recording(recording_id, user_id)
+            .await?
+            .ok_or_else(|| MeetingRecordingError::RecordingNotFound(recording_id.to_owned()))?;
+        let extension = extension_for_mime(&recording.mime_type);
+        let bytes = self
+            .chunk_store
+            .read(user_id, recording_id, chunk_index, &extension)
+            .await?;
+        Ok((bytes, recording.mime_type))
+    }
+
+    /// 删一条录音：先删库里的行与切片，再删磁盘目录。
+    pub async fn delete_recording(&self, recording_id: &str, user_id: &str) -> Result<(), MeetingRecordingError> {
+        self.repo.delete_recording(recording_id, user_id).await?;
+        // 磁盘目录是残留 —— 删不掉也不该让整个删除失败（行已经没了）。
+        let _ = self.chunk_store.remove_recording(user_id, recording_id).await;
+        Ok(())
+    }
+
+    // ── 转写 ──────────────────────────────────────────────────────
+
+    /// 起一个后台转写任务，立即返回。
+    ///
+    /// 响应不等转写完成 —— 前端轮询 `GET /api/meeting-recordings/{id}`
+    /// 看每片的状态。
+    pub async fn start_transcription(
+        &self,
+        recording_id: &str,
+        user_id: &str,
+    ) -> Result<TranscribeRecordingResponse, MeetingRecordingError> {
+        let recording = self
+            .repo
+            .get_recording(recording_id, user_id)
+            .await?
+            .ok_or_else(|| MeetingRecordingError::RecordingNotFound(recording_id.to_owned()))?;
+
+        // 新一轮转写清掉上一轮遗留的取消标记，否则重试永远启动不了。
+        self.cancelled.lock().unwrap().remove(recording_id);
+
+        let repo = self.repo.clone();
+        let chunk_store = self.chunk_store.clone();
+        let client_pref = self.client_pref.clone();
+        let cancelled = self.cancelled.clone();
+        // 后台任务独占一份 id —— 下面的返回值还要用它。
+        let task_recording_id = recording_id.to_owned();
+        let user_id = user_id.to_owned();
+        let mime_type = recording.mime_type.clone();
+
+        // 后台任务：串行走每一片。
+        tokio::spawn(async move {
+            let config = RecordingSttConfig::load(&client_pref, &user_id).await;
+            let client = reqwest::Client::new();
+            let extension = extension_for_mime(&mime_type);
+
+            let chunks = match repo.list_chunks(&task_recording_id, &user_id).await {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::warn!("meeting recording {task_recording_id}: list chunks failed: {e}");
+                    return;
+                }
+            };
+
+            // webm 切片修复用的 header：从第 0 片借。
+            let webm_header = if mime_type.contains("webm") && !chunks.is_empty() {
+                match chunk_store
+                    .read(&user_id, &task_recording_id, chunks[0].chunk_index, &extension)
+                    .await
+                {
+                    Ok(bytes) => extract_webm_header(&bytes),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+
+            for chunk in chunks {
+                // 已转写过的片跳过。
+                if chunk.status == "transcribed" {
+                    continue;
+                }
+                // 协作式取消：片与片之间检查。当前片的请求会自然跑完。
+                if cancelled.lock().unwrap().contains(&task_recording_id) {
+                    break;
+                }
+
+                let bytes = match chunk_store
+                    .read(&user_id, &task_recording_id, chunk.chunk_index, &extension)
+                    .await
+                {
+                    Ok(b) => b,
+                    Err(e) => {
+                        let _ = repo
+                            .update_chunk_failed(&chunk.id, &user_id, &format!("read failed: {e}"))
+                            .await;
+                        continue;
+                    }
+                };
+
+                let repaired = if mime_type.contains("webm") {
+                    repair_webm_chunk(bytes, webm_header.as_deref())
+                } else {
+                    bytes
+                };
+
+                let file_name = format!("{:03}.{}", chunk.chunk_index, extension);
+                let outcome = transcribe_bytes(&client, &config, repaired, &file_name, &mime_type).await;
+
+                // 每片的结果立刻落库，前端轮询立刻可见。
+                match outcome {
+                    TranscribeOutcome::Success { text, raw } => {
+                        let _ = repo
+                            .update_chunk_transcribed(&chunk.id, &user_id, &text, Some(&raw))
+                            .await;
+                    }
+                    TranscribeOutcome::Failed { error } => {
+                        let _ = repo.update_chunk_failed(&chunk.id, &user_id, &error).await;
+                    }
+                }
+            }
+        });
+
+        Ok(TranscribeRecordingResponse {
+            id: recording_id.to_owned(),
+        })
+    }
+
+    /// 协作式取消转写。
+    ///
+    /// walker 在片与片之间检查标记 —— 正在处理的那片会自然跑完并写库，
+    /// 后面的片保持原状。没有任务在跑时是空操作。
+    pub async fn cancel_transcription(&self, recording_id: &str, user_id: &str) -> Result<(), MeetingRecordingError> {
+        // 校验归属：别人的录音不能被取消。
+        let exists = self.repo.get_recording(recording_id, user_id).await?.is_some();
+        if !exists {
+            return Err(MeetingRecordingError::RecordingNotFound(recording_id.to_owned()));
+        }
+        self.cancelled.lock().unwrap().insert(recording_id.to_owned());
+        Ok(())
+    }
+
+    /// workspace 根目录（调试/诊断用）。
+    pub fn workspace_root(&self) -> &std::path::Path {
+        &self.workspace.root
+    }
+}
