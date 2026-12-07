@@ -21,6 +21,7 @@ mod extension;
 mod file;
 mod lifecycle;
 mod mcp;
+mod meeting_recording;
 mod notebook;
 mod office;
 mod project;
@@ -127,6 +128,10 @@ pub use mcp::{
     ImportMcpServerRequest, McpAuthMethod, McpConnectionTestErrorCode, McpConnectionTestResult, McpServerResponse,
     McpToolResponse, McpTransport, OAuthCheckStatusRequest, OAuthLoginRequest, OAuthLoginResponse, OAuthLogoutRequest,
     OAuthStatusResponse, TestMcpConnectionRequest, UpdateMcpServerRequest,
+};
+pub use meeting_recording::{
+    CreateRecordingRequest, CreateRecordingResponse, MeetingRecordingResponse, RecordingChunkResponse,
+    TranscribeRecordingResponse,
 };
 pub use notebook::{
     CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse, RawNoteResponse,
