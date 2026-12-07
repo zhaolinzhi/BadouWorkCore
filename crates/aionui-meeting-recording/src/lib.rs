@@ -8,7 +8,9 @@
 //! the transcribed text, with `recording_chunks.file_path` holding a path
 //! relative to the recording directory.
 
+pub mod chunk_store;
 pub mod error;
 pub mod workspace;
 
+pub use chunk_store::ChunkStore;
 pub use workspace::WorkspaceConfig;
