@@ -7,6 +7,7 @@ mod conversation;
 mod conversation_artifact;
 mod cron_job;
 mod mcp_server;
+mod meeting_recording;
 mod message;
 mod note;
 mod notebook;
@@ -36,6 +37,7 @@ pub use conversation::{ConversationAssistantSnapshotRow, ConversationRow, Upsert
 pub use conversation_artifact::ConversationArtifactRow;
 pub use cron_job::CronJobRow;
 pub use mcp_server::McpServerRow;
+pub use meeting_recording::{MeetingRecordingRow, RecordingChunkRow};
 pub use message::MessageRow;
 pub use note::NoteRow;
 pub use notebook::NotebookRow;

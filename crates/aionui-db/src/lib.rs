@@ -26,9 +26,9 @@ pub use instance_lock::{DataDirInstanceGuard, instance_lock_path};
 pub use models::{
     AgentMetadataRow, AssistantDefinitionRow, AssistantOverlayRow, AssistantOverrideRow, AssistantPreferenceRow,
     AssistantRow, ConversationArtifactRow, ConversationAssistantSnapshotRow, CreateAssistantParams,
-    ExternalUserProjection, FolderRow, NoteRow, NoteTagRow, NotebookRow, ProjectBindingRow, ProjectExplorerRow,
-    ProjectKind, ProjectRow, Role, SkillImportRecordRow, SkillRow, TagRow, TagWithCountRow,
-    UpdateAgentAvailabilitySnapshotParams, UpdateAgentHandshakeParams, UpdateAssistantParams,
+    ExternalUserProjection, FolderRow, MeetingRecordingRow, NoteRow, NoteTagRow, NotebookRow, ProjectBindingRow,
+    ProjectExplorerRow, ProjectKind, ProjectRow, RecordingChunkRow, Role, SkillImportRecordRow, SkillRow, TagRow,
+    TagWithCountRow, UpdateAgentAvailabilitySnapshotParams, UpdateAgentHandshakeParams, UpdateAssistantParams,
     UpsertAgentMetadataParams, UpsertAssistantDefinitionParams, UpsertAssistantOverlayParams,
     UpsertAssistantPreferenceParams, UpsertConversationAssistantSnapshotParams, UpsertOverrideParams, UserStatus,
     UserType,
