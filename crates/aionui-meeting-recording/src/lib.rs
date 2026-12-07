@@ -10,10 +10,14 @@
 
 pub mod chunk_store;
 pub mod error;
+pub mod routes;
 pub mod service;
+pub mod state;
 pub mod stt;
 pub mod workspace;
 
 pub use chunk_store::ChunkStore;
+pub use routes::meeting_recording_routes;
 pub use service::MeetingRecordingService;
+pub use state::MeetingRecordingRouterState;
 pub use workspace::WorkspaceConfig;
