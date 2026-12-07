@@ -53,16 +53,17 @@ pub use repository::{
     IAgentMetadataRepository, IAssistantDefinitionRepository, IAssistantOverlayRepository,
     IAssistantOverrideRepository, IAssistantPreferenceRepository, IAssistantRepository, IChannelRepository,
     IClientPreferenceRepository, IConversationRepository, ICronRepository, IFeedbackDiagnosticsRepository,
-    IMcpServerRepository, INoteRepository, INotebookRepository, IOAuthTokenRepository, IProjectStore,
-    IProviderRepository, IRemoteAgentRepository, ISettingsRepository, ISkillRepository, ITagRepository,
+    IMcpServerRepository, IMeetingRecordingRepository, INoteRepository, INotebookRepository, IOAuthTokenRepository,
+    IProjectStore, IProviderRepository, IRemoteAgentRepository, ISettingsRepository, ISkillRepository, ITagRepository,
     ITeamRepository, IUserRepository, ListNotesFilter, PageDirection, PersistedSessionState, SaveRuntimeStateParams,
     SqliteAcpSessionRepository, SqliteAgentMetadataRepository, SqliteAssistantDefinitionRepository,
     SqliteAssistantOverlayRepository, SqliteAssistantOverrideRepository, SqliteAssistantPreferenceRepository,
     SqliteAssistantRepository, SqliteChannelRepository, SqliteClientPreferenceRepository, SqliteConversationRepository,
-    SqliteCronRepository, SqliteFeedbackDiagnosticsRepository, SqliteMcpServerRepository, SqliteNoteRepository,
-    SqliteNotebookRepository, SqliteOAuthTokenRepository, SqliteProjectStore, SqliteProviderRepository,
-    SqliteRemoteAgentRepository, SqliteSettingsRepository, SqliteSkillRepository, SqliteTagRepository,
-    SqliteTeamRepository, SqliteUserRepository, UpdateNoteParams, UpdateNotebookParams,
+    SqliteCronRepository, SqliteFeedbackDiagnosticsRepository, SqliteMcpServerRepository,
+    SqliteMeetingRecordingRepository, SqliteNoteRepository, SqliteNotebookRepository, SqliteOAuthTokenRepository,
+    SqliteProjectStore, SqliteProviderRepository, SqliteRemoteAgentRepository, SqliteSettingsRepository,
+    SqliteSkillRepository, SqliteTagRepository, SqliteTeamRepository, SqliteUserRepository, UpdateNoteParams,
+    UpdateNotebookParams,
 };
 
 // Re-export sqlx pool type for downstream crates
