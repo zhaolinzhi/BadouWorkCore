@@ -412,6 +412,7 @@ dependencies = [
  "aionui-extension",
  "aionui-file",
  "aionui-mcp",
+ "aionui-meeting-recording",
  "aionui-notebook",
  "aionui-office",
  "aionui-process",
