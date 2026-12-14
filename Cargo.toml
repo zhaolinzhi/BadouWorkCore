@@ -26,6 +26,7 @@ members = [
     "crates/aionui-assistant",
     "crates/aionui-app",
     "crates/aionui-notebook",
+    "crates/aionui-meeting-recording",
 ]
 
 [workspace.package]
@@ -60,6 +61,7 @@ aionui-cron = { path = "crates/aionui-cron" }
 aionui-assistant = { path = "crates/aionui-assistant" }
 aionui-app = { path = "crates/aionui-app" }
 aionui-notebook = { path = "crates/aionui-notebook" }
+aionui-meeting-recording = { path = "crates/aionui-meeting-recording" }
 
 aion-agent = { git = "https://github.com/zhaolinzhi/aionrs.git", tag = "v0.2.10-261121" }
 aion-providers = { git = "https://github.com/zhaolinzhi/aionrs.git", tag = "v0.2.10-261121" }

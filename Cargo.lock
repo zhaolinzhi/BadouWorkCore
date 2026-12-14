@@ -412,6 +412,7 @@ dependencies = [
  "aionui-extension",
  "aionui-file",
  "aionui-mcp",
+ "aionui-meeting-recording",
  "aionui-notebook",
  "aionui-office",
  "aionui-process",
@@ -735,6 +736,32 @@ dependencies = [
  "toml 0.8.23",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "aionui-meeting-recording"
+version = "0.1.64"
+dependencies = [
+ "aionui-api-types",
+ "aionui-auth",
+ "aionui-common",
+ "aionui-db",
+ "aionui-shell",
+ "aionui-system",
+ "async-trait",
+ "axum",
+ "dirs",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

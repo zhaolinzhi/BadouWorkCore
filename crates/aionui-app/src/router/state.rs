@@ -33,6 +33,10 @@ use aionui_mcp::{
     AionrsAdapter, AionuiAdapter, ClaudeAdapter, CodeBuddyAdapter, CodexAdapter, GeminiAdapter, McpAgentAdapter,
     McpConfigService, McpConnectionTestService, McpRouterState, McpSyncService, OpencodeAdapter, QwenAdapter,
 };
+use aionui_meeting_recording::{
+    ChunkStore as MeetingRecordingChunkStore, MeetingRecordingRouterState, MeetingRecordingService,
+    WorkspaceConfig as RecordingWorkspaceConfig,
+};
 use aionui_notebook::{
     assets::AssetStore, file_store::MdFileStore, service::NotebookService, state::NotebookRouterState,
     workspace::WorkspaceConfig,
@@ -144,6 +148,7 @@ pub struct ModuleStates {
     pub shell: ShellRouterState,
     pub assistant: AssistantRouterState,
     pub notebook: NotebookRouterState,
+    pub meeting_recording: MeetingRecordingRouterState,
 }
 
 fn default_allowed_roots(work_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
@@ -332,6 +337,9 @@ pub async fn build_module_states(
         shell: build_module_state_phase(&boot, "shell", || build_shell_state(services)),
         assistant,
         notebook: build_module_state_phase(&boot, "notebook", || build_notebook_state(services)),
+        meeting_recording: build_module_state_phase(&boot, "meeting_recording", || {
+            build_meeting_recording_state(services)
+        }),
     };
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis(),
@@ -920,6 +928,34 @@ pub fn build_notebook_state(services: &AppServices) -> NotebookRouterState {
         workspace,
         file_store,
         asset_store: Arc::new(AssetStore::new(workspace_root.clone())),
+    }
+}
+
+/// 构建会议录音模块的 router state。
+///
+/// 音频落在 `<data_dir>/recordings/` 下，按账号分目录；
+/// 元数据与转写正文进 SQLite。
+pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecordingRouterState {
+    let workspace_root = services.data_dir.join("recordings");
+    let workspace = Arc::new(
+        RecordingWorkspaceConfig::resolve(&workspace_root)
+            .expect("meeting recording workspace must initialize under data_dir"),
+    );
+    let chunk_store = Arc::new(MeetingRecordingChunkStore::new((*workspace).clone()));
+    let pool = services.database.pool().clone();
+    let repo: Arc<dyn aionui_db::IMeetingRecordingRepository> =
+        Arc::new(aionui_db::SqliteMeetingRecordingRepository::new(pool.clone()));
+    let client_pref_service = ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool)));
+    let service = Arc::new(MeetingRecordingService::new(
+        repo,
+        (*chunk_store).clone(),
+        (*workspace).clone(),
+        client_pref_service,
+    ));
+    MeetingRecordingRouterState {
+        service,
+        workspace,
+        chunk_store,
     }
 }
 

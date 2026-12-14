@@ -41,6 +41,7 @@ aionui-assistant.workspace = true
 aionui-runtime.workspace = true
 aionui-process.workspace = true
 aionui-notebook.workspace = true
+aionui-meeting-recording.workspace = true
 aion-config.workspace = true
 axum.workspace = true
 chrono.workspace = true
