@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.65](https://github.com/zhaolinzhi/BadouWorkCore/compare/v0.1.64...v0.1.65) (2026-12-14)
+
+
+### Features
+
+* **api-types:** 新增会议录音请求响应类型 ([6f47bcd](https://github.com/zhaolinzhi/BadouWorkCore/commit/6f47bcd397d4fd9a68c822959d57731fc3e4600e))
+* **app:** 接入会议录音模块路由 ([87f875d](https://github.com/zhaolinzhi/BadouWorkCore/commit/87f875d940c54d42e456117077bb8427c05a0254))
+* **db:** 新增会议录音与音频切片表 ([97dd7ca](https://github.com/zhaolinzhi/BadouWorkCore/commit/97dd7ca16dcb82aecf21cda9a490b33e0973bf4b))
+* **db:** 新增会议录音仓储层 ([139a184](https://github.com/zhaolinzhi/BadouWorkCore/commit/139a18438434700478fd915c3e0aa079caaa8c99))
+* **meeting-recording:** 新增录音业务服务层 ([9a00091](https://github.com/zhaolinzhi/BadouWorkCore/commit/9a0009140c0fe31830df297961d1070c55ed2a49))
+* **meeting-recording:** 新增录音模块 crate 骨架与工作区解析 ([014a087](https://github.com/zhaolinzhi/BadouWorkCore/commit/014a08791b9bb87d67a9d6380ed8f020e0025a01))
+* **meeting-recording:** 新增录音路由与状态 ([f092398](https://github.com/zhaolinzhi/BadouWorkCore/commit/f092398a756f744ce88395646c4102f2baafa2da))
+* **meeting-recording:** 新增录音转写配置与 webm 修复 ([830c294](https://github.com/zhaolinzhi/BadouWorkCore/commit/830c29462653b93354ef8fdafa69f1ddaf6a1d6c))
+* **meeting-recording:** 新增音频切片落盘存储 ([9b5a4e9](https://github.com/zhaolinzhi/BadouWorkCore/commit/9b5a4e9cbcffd60ebbbeffec702a0f7a48f1d284))
+
 ## [0.1.63](https://github.com/iOfficeAI/AionCore/compare/v0.1.62...v0.1.63) (2026-08-10)
 
 
