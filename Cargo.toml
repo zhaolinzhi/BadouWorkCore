@@ -27,6 +27,7 @@ members = [
     "crates/aionui-app",
     "crates/aionui-notebook",
     "crates/aionui-meeting-recording",
+    "crates/aionui-local-asr",
 ]
 
 [workspace.package]
@@ -62,6 +63,7 @@ aionui-assistant = { path = "crates/aionui-assistant" }
 aionui-app = { path = "crates/aionui-app" }
 aionui-notebook = { path = "crates/aionui-notebook" }
 aionui-meeting-recording = { path = "crates/aionui-meeting-recording" }
+aionui-local-asr = { path = "crates/aionui-local-asr" }
 
 aion-agent = { git = "https://github.com/zhaolinzhi/aionrs.git", tag = "v0.2.10-261121" }
 aion-providers = { git = "https://github.com/zhaolinzhi/aionrs.git", tag = "v0.2.10-261121" }
@@ -201,6 +203,10 @@ ed25519-dalek = { version = "2", features = ["rand_core"] }
 
 # Encoding
 base64 = "0.22"
+
+# Archive extraction (local ASR runtime / model packages are .tar.bz2)
+tar = "0.4"
+bzip2 = "0.4"
 
 # HTTP body utilities (testing)
 http-body-util = "0.1"
