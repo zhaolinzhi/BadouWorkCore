@@ -41,6 +41,19 @@ pub trait IMeetingRecordingRepository: Send + Sync {
     /// Returns `DbError::NotFound` if absent or owned by another user.
     async fn update_chunk_failed(&self, chunk_id: &str, user_id: &str, error: &str) -> Result<(), DbError>;
 
+    /// Update a recording's LLM polish state.
+    ///
+    /// `polished_text` is `None` while polishing and on failure.
+    /// Returns `DbError::NotFound` when absent or owned by another user.
+    async fn update_recording_polish(
+        &self,
+        id: &str,
+        user_id: &str,
+        polished_text: Option<&str>,
+        polish_status: &str,
+        polish_error: Option<&str>,
+    ) -> Result<(), DbError>;
+
     /// Delete a recording and all of its chunks.
     /// Returns `DbError::NotFound` if absent or owned by another user.
     async fn delete_recording(&self, id: &str, user_id: &str) -> Result<(), DbError>;

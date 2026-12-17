@@ -21,6 +21,9 @@ fn recording_row(id: &str, user: &str) -> MeetingRecordingRow {
         user_id: user.into(),
         created_at: 100,
         updated_at: 100,
+        polished_text: None,
+        polish_status: "pending".into(),
+        polish_error: None,
     }
 }
 
@@ -188,4 +191,68 @@ async fn delete_chunks_leaves_the_recording_row() {
 
     assert!(repo.list_chunks("mr_1", USER_A).await.unwrap().is_empty());
     assert!(repo.get_recording("mr_1", USER_A).await.unwrap().is_some());
+}
+
+// ---------------------------------------------------------------------------
+// LLM 整理字段（迁移 043）
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn polish_fields_default_to_pending() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    repo.insert_recording(&recording_row("mr_p1", USER_A)).await.unwrap();
+
+    let row = repo.get_recording("mr_p1", USER_A).await.unwrap().unwrap();
+    assert_eq!(row.polish_status, "pending");
+    assert_eq!(row.polished_text, None);
+    assert_eq!(row.polish_error, None);
+}
+
+#[tokio::test]
+async fn polish_result_round_trips() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    repo.insert_recording(&recording_row("mr_p2", USER_A)).await.unwrap();
+
+    repo.update_recording_polish("mr_p2", USER_A, Some("整理后的文本"), "done", None)
+        .await
+        .unwrap();
+
+    let row = repo.get_recording("mr_p2", USER_A).await.unwrap().unwrap();
+    assert_eq!(row.polish_status, "done");
+    assert_eq!(row.polished_text.as_deref(), Some("整理后的文本"));
+    assert_eq!(row.polish_error, None);
+}
+
+#[tokio::test]
+async fn a_failed_polish_keeps_the_error_and_no_text() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    repo.insert_recording(&recording_row("mr_p3", USER_A)).await.unwrap();
+    repo.update_recording_polish("mr_p3", USER_A, None, "failed", Some("polish HTTP 500"))
+        .await
+        .unwrap();
+
+    let row = repo.get_recording("mr_p3", USER_A).await.unwrap().unwrap();
+    assert_eq!(row.polish_status, "failed");
+    assert_eq!(row.polished_text, None);
+    assert_eq!(row.polish_error.as_deref(), Some("polish HTTP 500"));
+}
+
+#[tokio::test]
+async fn polish_update_for_another_user_is_not_found() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    repo.insert_recording(&recording_row("mr_p4", USER_A)).await.unwrap();
+
+    let err = repo
+        .update_recording_polish("mr_p4", USER_B, Some("x"), "done", None)
+        .await
+        .expect_err("cross-user update must fail");
+    assert!(matches!(err, DbError::NotFound(_)), "{err:?}");
 }

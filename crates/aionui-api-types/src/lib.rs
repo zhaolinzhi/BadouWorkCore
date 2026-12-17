@@ -20,6 +20,7 @@ mod custom_agent;
 mod extension;
 mod file;
 mod lifecycle;
+mod local_asr;
 mod mcp;
 mod meeting_recording;
 mod notebook;
@@ -123,6 +124,10 @@ pub use file::{
     SnapshotWorkspaceRequest, StreamQuery, WorkspaceFlatFileResponse, WriteContentRequest, WriteFileRequest,
 };
 pub use lifecycle::{GitHubReleaseAsset, SystemInfoResponse, UpdateCheckRequest, UpdateCheckResult, UpdateReleaseInfo};
+pub use local_asr::{
+    LocalAsrCatalogResponse, LocalAsrDownloadProgress, LocalAsrInstallResponse, LocalAsrModel, LocalAsrModelTier,
+    LocalAsrRuntime, LocalAsrRuntimeInstallResponse,
+};
 pub use mcp::{
     BatchImportMcpServersRequest, CreateMcpServerRequest, DetectedMcpServerEntry, DetectedMcpServerResponse,
     ImportMcpServerRequest, McpAuthMethod, McpConnectionTestErrorCode, McpConnectionTestResult, McpServerResponse,

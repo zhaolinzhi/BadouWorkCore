@@ -18,6 +18,12 @@ pub struct MeetingRecordingRow {
     pub user_id: String,
     pub created_at: TimestampMs,
     pub updated_at: TimestampMs,
+    /// LLM 整理后的标准书面中文；`None` 表示尚未整理。
+    pub polished_text: Option<String>,
+    /// `pending` | `running` | `done` | `failed`。
+    pub polish_status: String,
+    /// 整理失败原因；`polish_status` 为 `failed` 时有值。
+    pub polish_error: Option<String>,
 }
 
 /// Row mapping for the `recording_chunks` table.

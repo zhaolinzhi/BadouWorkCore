@@ -117,6 +117,9 @@ impl MeetingRecordingService {
             user_id: user_id.to_owned(),
             created_at: now,
             updated_at: now,
+            polished_text: None,
+            polish_status: "pending".into(),
+            polish_error: None,
         };
         self.repo.insert_recording(&row).await?;
         Ok(CreateRecordingResponse { id: row.id })

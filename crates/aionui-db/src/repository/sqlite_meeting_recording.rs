@@ -142,6 +142,33 @@ impl IMeetingRecordingRepository for SqliteMeetingRecordingRepository {
         Ok(())
     }
 
+    async fn update_recording_polish(
+        &self,
+        id: &str,
+        user_id: &str,
+        polished_text: Option<&str>,
+        polish_status: &str,
+        polish_error: Option<&str>,
+    ) -> Result<(), DbError> {
+        let result = sqlx::query(
+            "UPDATE meeting_recordings \
+             SET polished_text = ?, polish_status = ?, polish_error = ?, updated_at = ? \
+             WHERE id = ? AND user_id = ?",
+        )
+        .bind(polished_text)
+        .bind(polish_status)
+        .bind(polish_error)
+        .bind(now_ms())
+        .bind(id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
+        if result.rows_affected() == 0 {
+            return Err(DbError::NotFound(format!("meeting recording '{id}'")));
+        }
+        Ok(())
+    }
+
     async fn delete_recording(&self, id: &str, user_id: &str) -> Result<(), DbError> {
         let result = sqlx::query("DELETE FROM meeting_recordings WHERE id = ? AND user_id = ?")
             .bind(id)
