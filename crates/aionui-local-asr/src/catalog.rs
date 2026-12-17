@@ -13,6 +13,38 @@ use crate::error::LocalAsrError;
 /// 内置清单的原始 JSON。
 const BUNDLED_CATALOG: &str = include_str!("../assets/catalog.json");
 
+/// 本地覆盖清单的文件名（放在 `<data_dir>/asr/` 下）。
+pub const OVERRIDE_CATALOG_FILE: &str = "catalog.local.json";
+
+/// 本地覆盖清单的形状 —— 只写要改的字段。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CatalogOverrides {
+    #[serde(default)]
+    pub models: Vec<CatalogOverride>,
+    #[serde(default)]
+    pub runtimes: Vec<CatalogOverride>,
+}
+
+/// 单个条目的覆盖。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CatalogOverride {
+    /// 模型 id 或运行时 id。
+    pub model_id: Option<String>,
+    /// 运行时 id（runtime 条目用）。
+    pub runtime_id: Option<String>,
+    /// 新的下载地址（`http://` / `https://` / `file://`）。
+    pub url: String,
+    /// 回落地址。
+    #[serde(default)]
+    pub fallback_url: Option<String>,
+    /// 新的 sha256（换源后若文件不同则必须改）。
+    #[serde(default)]
+    pub sha256: Option<String>,
+    /// 新的字节数。
+    #[serde(default)]
+    pub size: Option<u64>,
+}
+
 /// 模型档位 —— 决定 UI 上的分组与排序。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -149,6 +181,69 @@ impl Catalog {
     /// 不该在运行时悄悄降级。
     pub fn from_bundled() -> Self {
         serde_json::from_str(BUNDLED_CATALOG).expect("bundled ASR catalog must be valid JSON")
+    }
+
+    /// 读清单，并允许**本地覆盖文件**改写下载地址。
+    ///
+    /// `<root>/catalog.local.json` 存在时用它覆盖同 id 条目的 `url` /
+    /// `fallback_url` / `sha256` / `size`。用途：
+    /// - 用户手动下载了模型 → 把 `url` 指到 `file:///...` 或内网 CDN，
+    ///   不必重新编译；
+    /// - 内网 CDN 换地址 → 改一行 JSON 即可。
+    ///
+    /// 覆盖文件里**没提到**的条目保持内置值；覆盖文件本身损坏时记 warn
+    /// 并回落到内置清单 —— 不能因为一个可选文件让整个功能不可用。
+    pub fn load_with_override(root: &std::path::Path) -> Self {
+        let mut catalog = Self::from_bundled();
+        let override_path = root.join(OVERRIDE_CATALOG_FILE);
+        let Ok(raw) = std::fs::read_to_string(&override_path) else {
+            return catalog;
+        };
+        let Ok(overrides) = serde_json::from_str::<CatalogOverrides>(&raw) else {
+            tracing::warn!(
+                path = %override_path.display(),
+                "invalid local catalog override — falling back to the bundled catalog"
+            );
+            return catalog;
+        };
+
+        for o in overrides.models {
+            if let Some(model) = o
+                .model_id
+                .as_ref()
+                .and_then(|id| catalog.models.iter_mut().find(|m| m.model_id == *id))
+            {
+                model.archive.url = o.url;
+                if let Some(fallback) = o.fallback_url {
+                    model.archive.fallback_url = Some(fallback);
+                }
+                if let Some(sha) = o.sha256 {
+                    model.archive.sha256 = sha;
+                }
+                if let Some(size) = o.size {
+                    model.archive.size = size;
+                }
+            }
+        }
+        for o in overrides.runtimes {
+            if let Some(runtime) = o
+                .runtime_id
+                .as_ref()
+                .and_then(|id| catalog.runtimes.iter_mut().find(|r| r.runtime_id == *id))
+            {
+                runtime.archive.url = o.url;
+                if let Some(fallback) = o.fallback_url {
+                    runtime.archive.fallback_url = Some(fallback);
+                }
+                if let Some(sha) = o.sha256 {
+                    runtime.archive.sha256 = sha;
+                }
+                if let Some(size) = o.size {
+                    runtime.archive.size = size;
+                }
+            }
+        }
+        catalog
     }
 
     /// 按 id 取模型。
@@ -336,5 +431,56 @@ mod tests {
             ..archive.clone()
         };
         assert_eq!(no_fallback.urls().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    #[test]
+    fn a_local_override_file_rewrites_the_download_urls() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::write(
+            root.join(OVERRIDE_CATALOG_FILE),
+            r#"{
+                "models": [
+                    { "model_id": "paraformer-zh-small-2024-03-09", "url": "file:///tmp/model.tar.bz2" }
+                ],
+                "runtimes": [
+                    { "runtime_id": "sherpa-onnx", "url": "http://mirror.local/runtime.tar.bz2", "sha256": "abc" }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let catalog = Catalog::load_with_override(root);
+        let model = catalog.find_model("paraformer-zh-small-2024-03-09").unwrap();
+        assert_eq!(model.archive.url, "file:///tmp/model.tar.bz2");
+        // 没被覆盖的字段保持内置值。
+        assert_eq!(model.archive.size, 77_920_048);
+
+        let runtime = catalog.runtime_for_current_platform("sherpa-onnx").unwrap();
+        assert_eq!(runtime.archive.url, "http://mirror.local/runtime.tar.bz2");
+        assert_eq!(runtime.archive.sha256, "abc");
+    }
+
+    #[test]
+    fn a_broken_override_file_falls_back_to_the_bundled_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(OVERRIDE_CATALOG_FILE), "{ not json").unwrap();
+
+        let catalog = Catalog::load_with_override(tmp.path());
+        // 仍然可用 —— 可选文件坏了不能让功能整个不可用。
+        assert!(catalog.find_model("paraformer-zh-small-2024-03-09").is_some());
+    }
+
+    #[test]
+    fn no_override_file_means_the_bundled_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::load_with_override(tmp.path());
+        let model = catalog.find_model("paraformer-zh-small-2024-03-09").unwrap();
+        assert!(model.archive.url.starts_with("https://"));
     }
 }

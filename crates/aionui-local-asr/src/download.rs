@@ -98,6 +98,12 @@ impl Downloader {
     async fn download_from(&self, url: &str, req: &DownloadRequest) -> Result<(), LocalAsrError> {
         self.check_disk_space(req)?;
 
+        // `file://` —— 直接从本地磁盘取归档（用户手动下载好的模型）。
+        // 走本地路径的场景很常见：内网 CDN 还没配好、或机器完全离线。
+        if let Some(path) = url.strip_prefix("file://") {
+            return self.copy_local_file(path, req).await;
+        }
+
         let part = self.part_path(&req.file_name);
         std::fs::create_dir_all(self.paths.part_dir()).map_err(|e| LocalAsrError::FileIo {
             path: part.display().to_string(),
@@ -195,6 +201,41 @@ impl Downloader {
             source: e,
         })?;
 
+        let _ = self.progress.send(Some(ProgressEvent::Done));
+        Ok(())
+    }
+
+    /// 从本地磁盘复制归档到目标目录（`file://` 路径）。
+    async fn copy_local_file(&self, path: &str, req: &DownloadRequest) -> Result<(), LocalAsrError> {
+        let source = std::path::Path::new(path);
+        let bytes = tokio::fs::read(source).await.map_err(|e| LocalAsrError::FileIo {
+            path: source.display().to_string(),
+            source: e,
+        })?;
+
+        let actual = hex::encode(sha2::Sha256::digest(&bytes));
+        if actual != req.expected_sha256 {
+            return Err(LocalAsrError::ChecksumMismatch {
+                path: req.file_name.clone(),
+                expected: req.expected_sha256.clone(),
+                actual,
+            });
+        }
+
+        std::fs::create_dir_all(&req.dest_dir).map_err(|e| LocalAsrError::FileIo {
+            path: req.dest_dir.display().to_string(),
+            source: e,
+        })?;
+        let final_path = req.dest_dir.join(&req.file_name);
+        std::fs::write(&final_path, &bytes).map_err(|e| LocalAsrError::FileIo {
+            path: final_path.display().to_string(),
+            source: e,
+        })?;
+
+        let _ = self.progress.send(Some(ProgressEvent::Bytes {
+            downloaded: bytes.len() as u64,
+            total: req.expected_size,
+        }));
         let _ = self.progress.send(Some(ProgressEvent::Done));
         Ok(())
     }

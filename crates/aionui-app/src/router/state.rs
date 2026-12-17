@@ -983,7 +983,8 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
 pub fn build_local_asr_state(services: &AppServices) -> LocalAsrRouterState {
     let root = services.data_dir.join("asr");
     let paths = Arc::new(LocalAsrPaths::resolve(&root).expect("local asr workspace must initialize under data_dir"));
-    let catalog = LocalAsrCatalog::from_bundled();
+    // 清单支持本地覆盖：`<data_dir>/asr/catalog.local.json` 存在时用它改写下载地址。
+    let catalog = LocalAsrCatalog::load_with_override(&paths.root);
     let installer = Arc::new(LocalAsrInstaller::new(
         catalog.clone(),
         paths,
