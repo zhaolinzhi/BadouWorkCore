@@ -29,6 +29,10 @@ use aionui_extension::{
     resolve_scan_paths_for_data_dir, resolve_state_file_path,
 };
 use aionui_file::{FileRouterState, FileService, SnapshotService};
+use aionui_local_asr::{
+    Catalog as LocalAsrCatalog, Installer as LocalAsrInstaller, LocalAsrRouterState, LocalAsrService,
+    Paths as LocalAsrPaths,
+};
 use aionui_mcp::{
     AionrsAdapter, AionuiAdapter, ClaudeAdapter, CodeBuddyAdapter, CodexAdapter, GeminiAdapter, McpAgentAdapter,
     McpConfigService, McpConnectionTestService, McpRouterState, McpSyncService, OpencodeAdapter, QwenAdapter,
@@ -149,6 +153,7 @@ pub struct ModuleStates {
     pub assistant: AssistantRouterState,
     pub notebook: NotebookRouterState,
     pub meeting_recording: MeetingRecordingRouterState,
+    pub local_asr: LocalAsrRouterState,
 }
 
 fn default_allowed_roots(work_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
@@ -340,6 +345,7 @@ pub async fn build_module_states(
         meeting_recording: build_module_state_phase(&boot, "meeting_recording", || {
             build_meeting_recording_state(services)
         }),
+        local_asr: build_module_state_phase(&boot, "local_asr", || build_local_asr_state(services)),
     };
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis(),
@@ -946,17 +952,41 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
     let repo: Arc<dyn aionui_db::IMeetingRecordingRepository> =
         Arc::new(aionui_db::SqliteMeetingRecordingRepository::new(pool.clone()));
     let client_pref_service = ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool)));
-    let service = Arc::new(MeetingRecordingService::new(
-        repo,
-        (*chunk_store).clone(),
-        (*workspace).clone(),
-        client_pref_service,
+    // 本地转写安装器：运行时与模型落在 data_dir/asr 下。
+    let asr_paths = Arc::new(
+        LocalAsrPaths::resolve(&services.data_dir.join("asr"))
+            .expect("local asr workspace must initialize under data_dir"),
+    );
+    let asr_installer = Arc::new(LocalAsrInstaller::new(
+        LocalAsrCatalog::from_bundled(),
+        asr_paths,
+        aionui_local_asr::download::Downloader::build_client(),
     ));
+    let service = Arc::new(
+        MeetingRecordingService::new(repo, (*chunk_store).clone(), (*workspace).clone(), client_pref_service)
+            .with_local_installer(asr_installer),
+    );
     MeetingRecordingRouterState {
         service,
         workspace,
         chunk_store,
     }
+}
+
+/// 构建本地转写模块的 router state。
+///
+/// 运行时与模型落在 `<data_dir>/asr/` 下；清单来自内置资源。
+pub fn build_local_asr_state(services: &AppServices) -> LocalAsrRouterState {
+    let root = services.data_dir.join("asr");
+    let paths = Arc::new(LocalAsrPaths::resolve(&root).expect("local asr workspace must initialize under data_dir"));
+    let catalog = LocalAsrCatalog::from_bundled();
+    let installer = Arc::new(LocalAsrInstaller::new(
+        catalog.clone(),
+        paths,
+        aionui_local_asr::download::Downloader::build_client(),
+    ));
+    let service = Arc::new(LocalAsrService::new(catalog, installer));
+    LocalAsrRouterState { service }
 }
 
 /// Helper to break the circular reference between CronScheduler and CronService.

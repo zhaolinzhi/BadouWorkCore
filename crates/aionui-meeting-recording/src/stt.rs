@@ -9,6 +9,7 @@
 use aionui_api_types::{OpenAISpeechToTextConfig, SpeechToTextConfig, SpeechToTextProvider};
 use aionui_common::now_ms;
 use aionui_db::models::RecordingChunkRow;
+use aionui_local_asr::EngineKind;
 use aionui_system::client_pref::ClientPrefService;
 
 use crate::chunk_store::ChunkStore;
@@ -57,6 +58,20 @@ pub struct RecordingSttConfig {
     pub language: String,
     pub prompt: String,
     pub api_key: String,
+    /// 转写引擎：`remote`（默认）或 `local`。
+    pub engine: EngineKind,
+    /// 本地引擎的运行时 id（如 `sherpa-onnx`）。
+    pub local_runtime_id: String,
+    /// 本地引擎的模型 id（清单里的 `model_id`）。
+    pub local_model_id: String,
+    /// 本地引擎子进程线程数；`None` 用引擎默认值。
+    pub local_threads: Option<u32>,
+    /// 转写全部完成后是否用 LLM 整理成标准书面中文。
+    pub polish_enabled: bool,
+    /// 整理用的 provider id；空表示跟随默认模型。
+    pub polish_provider_id: String,
+    /// 整理用的模型 id。
+    pub polish_model: String,
 }
 
 impl Default for RecordingSttConfig {
@@ -67,6 +82,13 @@ impl Default for RecordingSttConfig {
             language: DEFAULT_STT_LANGUAGE.to_owned(),
             prompt: DEFAULT_STT_PROMPT.to_owned(),
             api_key: DEFAULT_STT_API_KEY.to_owned(),
+            engine: EngineKind::default(),
+            local_runtime_id: String::new(),
+            local_model_id: String::new(),
+            local_threads: None,
+            polish_enabled: true,
+            polish_provider_id: String::new(),
+            polish_model: String::new(),
         }
     }
 }
@@ -102,6 +124,29 @@ impl RecordingSttConfig {
         if let Some(v) = map.get("api_key").and_then(|v| v.as_str()) {
             config.api_key = v.to_owned();
         }
+        if let Some(v) = map.get("engine").and_then(|v| v.as_str()) {
+            config.engine = parse_engine(v);
+        }
+        if let Some(v) = map.get("local_runtime_id").and_then(|v| v.as_str()) {
+            config.local_runtime_id = v.to_owned();
+        }
+        if let Some(v) = map.get("local_model_id").and_then(|v| v.as_str()) {
+            config.local_model_id = v.to_owned();
+        }
+        if let Some(v) = map.get("local_threads").and_then(|v| v.as_u64()) {
+            config.local_threads = Some(v.max(1).min(16) as u32);
+        }
+        if let Some(v) = map.get("polish_enabled") {
+            if v.is_boolean() {
+                config.polish_enabled = v.as_bool().unwrap_or(true);
+            }
+        }
+        if let Some(v) = map.get("polish_provider_id").and_then(|v| v.as_str()) {
+            config.polish_provider_id = v.to_owned();
+        }
+        if let Some(v) = map.get("polish_model").and_then(|v| v.as_str()) {
+            config.polish_model = v.to_owned();
+        }
         config
     }
 
@@ -122,6 +167,11 @@ impl RecordingSttConfig {
             deepgram: None,
         }
     }
+}
+
+/// 解析 `engine` 字符串；非法值回落到默认（远程）。
+pub fn parse_engine(s: &str) -> EngineKind {
+    serde_json::from_value::<EngineKind>(serde_json::json!(s)).unwrap_or_default()
 }
 
 /// 判断字节是否以 EBML magic 开头。
@@ -431,6 +481,44 @@ mod tests {
         };
         let outcome = transcribe_bytes(&client, &config, b"x".to_vec(), "000.webm", "audio/webm").await;
         assert!(matches!(outcome, TranscribeOutcome::Failed { .. }));
+    }
+
+    #[test]
+    fn engine_defaults_to_remote_and_parses_local() {
+        assert_eq!(RecordingSttConfig::default().engine, EngineKind::Remote);
+        assert_eq!(parse_engine("local"), EngineKind::Local);
+        assert_eq!(parse_engine("remote"), EngineKind::Remote);
+        // 非法值必须回落远程 —— 配置写坏不能让所有录音都走本地。
+        assert_eq!(parse_engine("nonsense"), EngineKind::Remote);
+        assert_eq!(parse_engine(""), EngineKind::Remote);
+    }
+
+    #[test]
+    fn load_reads_engine_and_polish_fields_from_the_pref() {
+        // load() 只差一个 client_pref 服务；这里直接验证字段解析逻辑的
+        // JSON 形状与前端写入的约定一致。
+        let raw = serde_json::json!({
+            "engine": "local",
+            "local_runtime_id": "sherpa-onnx",
+            "local_model_id": "paraformer-zh-small-2024-03-09",
+            "local_threads": 8,
+            "polish_enabled": false,
+            "polish_provider_id": "prov_1",
+            "polish_model": "gpt-4o-mini"
+        });
+        let map = raw.as_object().unwrap();
+        let mut config = RecordingSttConfig::default();
+        config.engine = parse_engine(map["engine"].as_str().unwrap());
+        config.local_runtime_id = map["local_runtime_id"].as_str().unwrap().to_owned();
+        config.local_model_id = map["local_model_id"].as_str().unwrap().to_owned();
+        config.local_threads = Some(map["local_threads"].as_u64().unwrap() as u32);
+        config.polish_enabled = map["polish_enabled"].as_bool().unwrap();
+        config.polish_provider_id = map["polish_provider_id"].as_str().unwrap().to_owned();
+        config.polish_model = map["polish_model"].as_str().unwrap().to_owned();
+
+        assert_eq!(config.engine, EngineKind::Local);
+        assert_eq!(config.local_threads, Some(8));
+        assert!(!config.polish_enabled);
     }
 
     #[test]

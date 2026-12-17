@@ -12,8 +12,12 @@ use crate::workspace::WorkspaceConfig;
 /// 切片目录下文件名的固定宽度（`000.webm`）。
 const FILE_NAME_WIDTH: usize = 3;
 
-/// 允许的音频扩展名 —— 与 `MediaRecorder` 能产出的容器一致。
-const ALLOWED_EXTENSIONS: &[&str] = &["webm", "mp4", "ogg", "bin"];
+/// 允许的音频扩展名 —— 与 `MediaRecorder` 能产出的容器一致，
+/// 外加 `wav`（本地转写引擎吃的 PCM 分片）。
+const ALLOWED_EXTENSIONS: &[&str] = &["webm", "mp4", "ogg", "bin", "wav"];
+
+/// 允许的 PCM 扩展名 —— 本地转写引擎吃的 WAV 分片。
+const ALLOWED_PCM_EXTENSIONS: &[&str] = &["wav"];
 
 /// 录音 id 的合法字符集 —— 后端生成的 id 形如 `mr_<uuid-v7>`。
 fn is_valid_recording_id(recording_id: &str) -> bool {
@@ -120,6 +124,48 @@ impl ChunkStore {
         })?;
 
         Ok(Self::relative_path(chunk_index, extension))
+    }
+
+    /// 保存一片 WAV（本地转写用的 PCM 分片），返回入库用的相对路径。
+    ///
+    /// 与 webm 分片并存：webm 是长期保留的原始录音，WAV 只在本地转写期间
+    /// 存在，转写成功后即删除。
+    pub async fn save_pcm(
+        &self,
+        user_id: &str,
+        recording_id: &str,
+        chunk_index: i64,
+        extension: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, MeetingRecordingError> {
+        if !ALLOWED_PCM_EXTENSIONS.contains(&extension) {
+            return Err(MeetingRecordingError::InvalidRequest(format!(
+                "unsupported pcm extension '{extension}'"
+            )));
+        }
+        self.save(user_id, recording_id, chunk_index, extension, bytes).await
+    }
+
+    /// 删除一片 WAV（转写成功后清理）。
+    pub async fn remove_pcm(
+        &self,
+        user_id: &str,
+        recording_id: &str,
+        chunk_index: i64,
+        extension: &str,
+    ) -> Result<(), MeetingRecordingError> {
+        if !ALLOWED_PCM_EXTENSIONS.contains(&extension) {
+            return Ok(());
+        }
+        let path = self.chunk_path(user_id, recording_id, chunk_index, extension);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(MeetingRecordingError::FileIo {
+                path: path.display().to_string(),
+                source: e,
+            }),
+        }
     }
 
     /// 读取一片音频的字节。

@@ -10,6 +10,8 @@ use aionui_db::IMeetingRecordingRepository;
 use aionui_db::models::{MeetingRecordingRow, RecordingChunkRow};
 use aionui_system::client_pref::ClientPrefService;
 
+use aionui_local_asr::{EngineKind, SherpaOnnxEngine, TranscribeOptions, Transcriber};
+
 use crate::chunk_store::{ChunkStore, extension_for_mime};
 use crate::error::MeetingRecordingError;
 use crate::stt::{RecordingSttConfig, TranscribeOutcome, extract_webm_header, repair_webm_chunk, transcribe_bytes};
@@ -24,6 +26,8 @@ pub struct MeetingRecordingService {
     chunk_store: ChunkStore,
     workspace: WorkspaceConfig,
     client_pref: ClientPrefService,
+    /// 本地转写：安装器（组装引擎、查安装状态）。
+    local_installer: Option<Arc<aionui_local_asr::Installer>>,
     /// 已被请求取消的录音 id。转写 walker 在片与片之间检查它。
     cancelled: Arc<Mutex<HashSet<String>>>,
 }
@@ -40,8 +44,15 @@ impl MeetingRecordingService {
             chunk_store,
             workspace,
             client_pref,
+            local_installer: None,
             cancelled: Arc::new(Mutex::new(HashSet::new())),
         }
+    }
+
+    /// 注入本地转写安装器。未注入时本地引擎不可用（回落到报错而非 panic）。
+    pub fn with_local_installer(mut self, installer: Arc<aionui_local_asr::Installer>) -> Self {
+        self.local_installer = Some(installer);
+        self
     }
 
     // ── 读 ────────────────────────────────────────────────────────
@@ -181,6 +192,34 @@ impl MeetingRecordingService {
         })
     }
 
+    /// 保存一片 WAV（本地转写用的 PCM 分片）。
+    ///
+    /// 切片行必须已存在（先传 webm 再传 pcm）；缺行时明确报错。
+    pub async fn save_chunk_pcm(
+        &self,
+        recording_id: &str,
+        chunk_index: i64,
+        user_id: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), MeetingRecordingError> {
+        let recording = self
+            .repo
+            .get_recording(recording_id, user_id)
+            .await?
+            .ok_or_else(|| MeetingRecordingError::RecordingNotFound(recording_id.to_owned()))?;
+        let existing = self.repo.list_chunks(recording_id, user_id).await?;
+        if !existing.iter().any(|c| c.chunk_index == chunk_index) {
+            return Err(MeetingRecordingError::ChunkNotFound(format!(
+                "chunk {chunk_index} of {recording_id}"
+            )));
+        }
+        let _ = recording;
+        self.chunk_store
+            .save_pcm(user_id, recording_id, chunk_index, "wav", bytes)
+            .await?;
+        Ok(())
+    }
+
     /// 读取一片音频的字节。
     pub async fn read_chunk(
         &self,
@@ -233,6 +272,7 @@ impl MeetingRecordingService {
         let chunk_store = self.chunk_store.clone();
         let client_pref = self.client_pref.clone();
         let cancelled = self.cancelled.clone();
+        let local_installer = self.local_installer.clone();
         // 后台任务独占一份 id —— 下面的返回值还要用它。
         let task_recording_id = recording_id.to_owned();
         let user_id = user_id.to_owned();
@@ -265,6 +305,24 @@ impl MeetingRecordingService {
                 None
             };
 
+            // 本地引擎：按需组装一次，所有分片复用。
+            let local_engine = match config.engine {
+                EngineKind::Local => match build_local_engine(&local_installer, &config) {
+                    Ok(engine) => Some(engine),
+                    Err(e) => {
+                        // 本地引擎不可用（没装运行时/模型）：明确落库失败，
+                        // 而不是静默跑远程或把分片留在 pending。
+                        let reason = format!("local engine unavailable: {e}");
+                        tracing::warn!("meeting recording {task_recording_id}: {reason}");
+                        for chunk in &chunks {
+                            let _ = repo.update_chunk_failed(&chunk.id, &user_id, &reason).await;
+                        }
+                        return;
+                    }
+                },
+                EngineKind::Remote => None,
+            };
+
             for chunk in chunks {
                 // 已转写过的片跳过。
                 if chunk.status == "transcribed" {
@@ -275,27 +333,36 @@ impl MeetingRecordingService {
                     break;
                 }
 
-                let bytes = match chunk_store
-                    .read(&user_id, &task_recording_id, chunk.chunk_index, &extension)
-                    .await
-                {
-                    Ok(b) => b,
-                    Err(e) => {
-                        let _ = repo
-                            .update_chunk_failed(&chunk.id, &user_id, &format!("read failed: {e}"))
-                            .await;
-                        continue;
+                let outcome = match local_engine.as_ref() {
+                    Some(engine) => {
+                        // 本地引擎吃 WAV 分片（前端在本地引擎模式下额外上传）。
+                        transcribe_chunk_locally(engine, &chunk_store, &user_id, &task_recording_id, chunk.chunk_index)
+                            .await
+                    }
+                    None => {
+                        let bytes = match chunk_store
+                            .read(&user_id, &task_recording_id, chunk.chunk_index, &extension)
+                            .await
+                        {
+                            Ok(b) => b,
+                            Err(e) => {
+                                let _ = repo
+                                    .update_chunk_failed(&chunk.id, &user_id, &format!("read failed: {e}"))
+                                    .await;
+                                continue;
+                            }
+                        };
+
+                        let repaired = if mime_type.contains("webm") {
+                            repair_webm_chunk(bytes, webm_header.as_deref())
+                        } else {
+                            bytes
+                        };
+
+                        let file_name = format!("{:03}.{}", chunk.chunk_index, extension);
+                        transcribe_bytes(&client, &config, repaired, &file_name, &mime_type).await
                     }
                 };
-
-                let repaired = if mime_type.contains("webm") {
-                    repair_webm_chunk(bytes, webm_header.as_deref())
-                } else {
-                    bytes
-                };
-
-                let file_name = format!("{:03}.{}", chunk.chunk_index, extension);
-                let outcome = transcribe_bytes(&client, &config, repaired, &file_name, &mime_type).await;
 
                 // 每片的结果立刻落库，前端轮询立刻可见。
                 match outcome {
@@ -333,5 +400,67 @@ impl MeetingRecordingService {
     /// workspace 根目录（调试/诊断用）。
     pub fn workspace_root(&self) -> &std::path::Path {
         &self.workspace.root
+    }
+}
+
+/// 组装本地引擎。
+fn build_local_engine(
+    installer: &Option<Arc<aionui_local_asr::Installer>>,
+    config: &RecordingSttConfig,
+) -> Result<SherpaOnnxEngine, MeetingRecordingError> {
+    let installer = installer
+        .as_ref()
+        .ok_or_else(|| MeetingRecordingError::TranscriptionFailed("local asr installer not configured".into()))?;
+    let model_id = if config.local_model_id.is_empty() {
+        // 空配置时取默认档模型。
+        installer
+            .catalog()
+            .user_models()
+            .into_iter()
+            .find(|m| m.tier == aionui_local_asr::ModelTier::Default)
+            .map(|m| m.model_id.clone())
+            .ok_or_else(|| MeetingRecordingError::TranscriptionFailed("no default local model".into()))?
+    } else {
+        config.local_model_id.clone()
+    };
+    installer
+        .build_engine(&model_id, config.local_threads)
+        .map_err(|e| MeetingRecordingError::TranscriptionFailed(e.to_string()))
+}
+
+/// 用本地引擎转写一片。
+///
+/// 本地引擎吃 WAV 分片（前端在本地引擎模式下额外上传，转写成功后清理）；
+/// webm 分片不含 Opus 解码能力，不静默降级到远程。
+async fn transcribe_chunk_locally(
+    engine: &SherpaOnnxEngine,
+    chunk_store: &ChunkStore,
+    user_id: &str,
+    recording_id: &str,
+    chunk_index: i64,
+) -> TranscribeOutcome {
+    let wav = match chunk_store.read(user_id, recording_id, chunk_index, "wav").await {
+        Ok(b) => b,
+        Err(e) => {
+            return TranscribeOutcome::Failed {
+                error: format!("local transcription needs a WAV chunk (missing or unreadable: {e})"),
+            };
+        }
+    };
+
+    let audio = aionui_local_asr::AudioInput {
+        bytes: wav,
+        file_name: format!("{:03}.wav", chunk_index),
+    };
+    match engine.transcribe(&audio, &TranscribeOptions::default()).await {
+        Ok(t) => {
+            // 转写成功后清理 WAV —— 原始 webm 才是长期保留的录音。
+            let _ = chunk_store.remove_pcm(user_id, recording_id, chunk_index, "wav").await;
+            TranscribeOutcome::Success {
+                text: t.text,
+                raw: t.raw,
+            }
+        }
+        Err(e) => TranscribeOutcome::Failed { error: e.to_string() },
     }
 }

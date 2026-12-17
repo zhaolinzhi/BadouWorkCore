@@ -125,6 +125,12 @@ async fn delete_recording(
 }
 
 /// `PUT /api/meeting-recordings/{id}/chunks/{index}` — 上传一片音频。
+///
+/// multipart 里可带两个字段：
+/// - `file` —— 原始录音分片（webm/opus），**必需**；
+/// - `pcm`  —— 同一片的 WAV（16kHz 单声道 PCM），可选。
+///   本地转写引擎吃 WAV，而 webm 里的 Opus 没有纯 Rust 解码器 ——
+///   所以本地引擎模式下前端会同时上传 PCM，远程引擎模式不需要它。
 async fn upload_chunk(
     State(state): State<MeetingRecordingRouterState>,
     Extension(user): Extension<CurrentUser>,
@@ -132,26 +138,33 @@ async fn upload_chunk(
     mut multipart: Multipart,
 ) -> Result<(StatusCode, Json<ApiResponse<RecordingChunkResponse>>), ApiError> {
     let mut file_data: Option<Vec<u8>> = None;
+    let mut pcm_data: Option<Vec<u8>> = None;
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| ApiError::BadRequest(format!("multipart error: {e}")))?
     {
-        if field.name() != Some("file") {
+        let name = field.name().unwrap_or_default().to_owned();
+        if name != "file" && name != "pcm" {
             continue;
         }
-        file_data = Some(
-            field
-                .bytes()
-                .await
-                .map_err(|e| ApiError::BadRequest(format!("multipart read error: {e}")))?
-                .to_vec(),
-        );
-        break;
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::BadRequest(format!("multipart read error: {e}")))?
+            .to_vec();
+        if name == "file" {
+            file_data = Some(bytes);
+        } else {
+            pcm_data = Some(bytes);
+        }
     }
 
     let bytes = file_data.ok_or_else(|| ApiError::BadRequest("missing 'file' field".into()))?;
     let chunk = state.service.upload_chunk(&id, index, &user.id, bytes).await?;
+    if let Some(pcm) = pcm_data {
+        state.service.save_chunk_pcm(&id, index, &user.id, pcm).await?;
+    }
     Ok((StatusCode::CREATED, Json(ApiResponse::ok(chunk))))
 }
 

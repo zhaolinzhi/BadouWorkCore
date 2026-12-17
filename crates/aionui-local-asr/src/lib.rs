@@ -17,6 +17,8 @@ pub mod install;
 pub mod local_engine;
 pub mod paths;
 pub mod polish;
+pub mod routes;
+pub mod service;
 pub mod wav;
 
 pub use catalog::{AsrEngine, Catalog, CatalogModel, ModelTier};
@@ -25,3 +27,5 @@ pub use error::LocalAsrError;
 pub use install::{InstalledRuntime, Installer};
 pub use local_engine::SherpaOnnxEngine;
 pub use paths::Paths;
+pub use routes::{LocalAsrRouterState, local_asr_routes};
+pub use service::LocalAsrService;
