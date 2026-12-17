@@ -19,15 +19,19 @@ use crate::catalog::AsrEngine;
 use crate::engine::{AudioInput, TranscribeOptions, Transcriber, Transcript, TranscriptSegment};
 use crate::error::LocalAsrError;
 
-/// 引擎在磁盘上的布局（相对模型目录）。
+/// 引擎在磁盘上的布局。
+///
+/// `model_file` / `tokens_file` 是**相对 `model_dir`** 的路径；
+/// `punct_model` 是**绝对路径** —— 标点模型是独立的模型目录
+/// （`models/<punct-model-id>/`），与 ASR 模型不在同一层。
 #[derive(Debug, Clone)]
 pub struct SherpaModelLayout {
     /// 模型权重文件名。
     pub model_file: String,
     /// token 表文件名。
     pub tokens_file: String,
-    /// 标点模型文件名（`None` 表示该模型自带标点，不需要标点模型）。
-    pub punct_file: Option<String>,
+    /// 标点模型（绝对路径）。`None` 表示该模型自带标点，不需要标点模型。
+    pub punct_model: Option<PathBuf>,
     /// 引擎种类 —— 决定命令行参数。
     pub engine: AsrEngine,
     /// SenseVoice 的语言参数（`auto`/`zh`/`en`/`ja`/`ko`/`yue`）。
@@ -164,14 +168,12 @@ impl SherpaOnnxEngine {
         let Some(punct_entry) = self.punct_entry.as_ref() else {
             return text.to_owned();
         };
-        let Some(punct_model) = self.layout.punct_file.as_ref() else {
+        let Some(model) = self.layout.punct_model.as_ref() else {
             return text.to_owned();
         };
         if text.trim().is_empty() {
             return text.to_owned();
         }
-
-        let model = self.model_dir.join(punct_model);
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(timeout_secs.min(60)),
             tokio::process::Command::new(punct_entry)
@@ -209,13 +211,11 @@ impl Transcriber for SherpaOnnxEngine {
                 return Err(LocalAsrError::NotInstalled(format!("model file {name}")));
             }
         }
-        if let Some(punct) = self
-            .layout
-            .punct_file
-            .as_ref()
-            .filter(|p| !self.model_dir.join(p).is_file())
-        {
-            return Err(LocalAsrError::NotInstalled(format!("punctuation model {punct}")));
+        if let Some(punct) = self.layout.punct_model.as_ref().filter(|p| !p.is_file()) {
+            return Err(LocalAsrError::NotInstalled(format!(
+                "punctuation model {}",
+                punct.display()
+            )));
         }
         if !self.entry.is_file() {
             return Err(LocalAsrError::NotInstalled(self.entry.display().to_string()));
@@ -273,7 +273,7 @@ impl Transcriber for SherpaOnnxEngine {
 
         let mut transcript = self.parse_stdout(&String::from_utf8_lossy(&output.stdout));
         // 标点：模型自带标点时（SenseVoice）跳过，否则走标点子进程。
-        if self.layout.punct_file.is_some() {
+        if self.layout.punct_model.is_some() {
             let punctuated = self.add_punctuation(&transcript.text, opts.timeout_secs).await;
             if !punctuated.is_empty() {
                 transcript.text = punctuated.clone();
@@ -302,7 +302,7 @@ mod tests {
             SherpaModelLayout {
                 model_file: "model.int8.onnx".into(),
                 tokens_file: "tokens.txt".into(),
-                punct_file: Some("punct.onnx".into()),
+                punct_model: Some(PathBuf::from("/models/punct/model.onnx")),
                 engine: AsrEngine::Paraformer,
                 language_arg: None,
             },

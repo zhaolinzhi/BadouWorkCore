@@ -103,6 +103,56 @@ impl Installer {
         Ok(())
     }
 
+    /// 组装一个可用的本地转写引擎。
+    ///
+    /// 会先校验运行时、模型、依赖模型（标点）全部就绪；缺任何一项都返回
+    /// `NotInstalled`，并指明缺的是哪一项 —— 前端要据此提示用户去下载。
+    pub fn build_engine(
+        &self,
+        model_id: &str,
+        threads: Option<u32>,
+    ) -> Result<crate::local_engine::SherpaOnnxEngine, LocalAsrError> {
+        let model = self
+            .catalog
+            .find_model(model_id)
+            .ok_or_else(|| LocalAsrError::UnknownEntry(model_id.to_owned()))?;
+
+        let runtime = self.resolve_runtime(&model.runtime_id)?;
+        if !self.paths.model_is_installed(&model.model_id) {
+            return Err(LocalAsrError::NotInstalled(model.model_id.clone()));
+        }
+        // 依赖（标点）必须在自己的模型目录里就绪。
+        let punct_model = match model.requires.iter().find(|r| r.contains("punct")) {
+            Some(dep_id) => {
+                if !self.paths.model_is_installed(dep_id) {
+                    return Err(LocalAsrError::NotInstalled(format!("dependency model {dep_id}")));
+                }
+                let dep_file = self
+                    .catalog
+                    .find_model(dep_id)
+                    .map(|d| d.model_file.clone())
+                    .unwrap_or_else(|| "model.int8.onnx".to_owned());
+                Some(self.paths.model_dir(dep_id).join(dep_file))
+            }
+            None => None,
+        };
+
+        let layout = crate::local_engine::SherpaModelLayout {
+            model_file: model.model_file.clone(),
+            tokens_file: model.tokens_file.clone(),
+            punct_model,
+            engine: model.engine,
+            language_arg: model.language_arg.clone(),
+        };
+        let _ = threads;
+        Ok(crate::local_engine::SherpaOnnxEngine::new(
+            runtime.entry,
+            Some(runtime.punct_entry),
+            self.paths.model_dir(&model.model_id),
+            layout,
+        ))
+    }
+
     /// 安装一个模型及其依赖（顺序：依赖 → 本体）。
     pub async fn install_model(&self, model_id: &str) -> Result<(), LocalAsrError> {
         let model = self
