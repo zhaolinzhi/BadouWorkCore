@@ -10,7 +10,7 @@
         "size": 33829674,
         "sha256": "d91a4de138514c454adc7f5c684358e1a8d32b6478ea0ac53529b3ff0e72598c",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-x64-shared-no-tts.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-x64-shared-no-tts.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation"
@@ -24,7 +24,7 @@
         "size": 30081908,
         "sha256": "3cc8adbcccd438e6246c830ad27dff1bae7606fe83353a0af513b4c920dda824",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-osx-arm64-shared-no-tts.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation"
@@ -38,7 +38,7 @@
         "size": 32427158,
         "sha256": "156c0bc9d11c2e487988af145b1884e52b407930e4fbe5f0ff16fb65c7a639a8",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-x64-shared-MT-Release-no-tts.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline.exe",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation.exe"
@@ -52,7 +52,7 @@
         "size": 30531720,
         "sha256": "ccf41308d53f7ffea7b17a8c41d8e0022b81be7500f80ed53b5bc01659414912",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-win-arm64-shared-MT-Release-no-tts.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline.exe",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation.exe"
@@ -66,7 +66,7 @@
         "size": 41877951,
         "sha256": "cfcec5d93bf52bd3d4653fe766a6cf6018ca2986563a4245617b9353c1eb1327",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-no-tts.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-no-tts.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation"
@@ -80,7 +80,7 @@
         "size": 43900000,
         "sha256": "e17a7c8a8871863f7d6ea5521d33b1ac9700dbf5ee131772834fbe17a1eced4e",
         "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2",
-        "fallback_url": null
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu.tar.bz2"
       },
       "entry": "bin/sherpa-onnx-offline",
       "punct_entry": "bin/sherpa-onnx-offline-punctuation"
@@ -103,8 +103,8 @@
         "name": "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2",
         "size": 64700000,
         "sha256": "c0d5aa5f8eeb686032345e180bedf39319dc2e0556781c6264bcadba8328a6e1",
-        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2",
-        "fallback_url": null
+        "url": "https://qw.badousoft.com/badouwork/statics/tts_models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2",
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2"
       }
     },
     {
@@ -117,14 +117,16 @@
       "model_file": "model.int8.onnx",
       "tokens_file": "tokens.txt",
       "language_arg": null,
-      "requires": ["punct-ct-transformer-zh-en-int8"],
+      "requires": [
+        "punct-ct-transformer-zh-en-int8"
+      ],
       "engine_min_version": "v2.0.4",
       "archive": {
         "name": "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
         "size": 77920048,
         "sha256": "da92b3db5218c5be53aad53e57d1b6e63e7fc98a0e054fbdd6dbe18e9c6b1450",
-        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
-        "fallback_url": null
+        "url": "https://qw.badousoft.com/badouwork/statics/tts_models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2"
       }
     },
     {
@@ -143,8 +145,8 @@
         "name": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
         "size": 165800000,
         "sha256": "7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63",
-        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
-        "fallback_url": null
+        "url": "https://qw.badousoft.com/badouwork/statics/tts_models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2"
       }
     },
     {
@@ -157,14 +159,16 @@
       "model_file": "model.int8.onnx",
       "tokens_file": "tokens.txt",
       "language_arg": null,
-      "requires": ["punct-ct-transformer-zh-en-int8"],
+      "requires": [
+        "punct-ct-transformer-zh-en-int8"
+      ],
       "engine_min_version": "v2.0.4",
       "archive": {
         "name": "sherpa-onnx-paraformer-zh-int8-2025-10-07.tar.bz2",
         "size": 228300000,
         "sha256": "a071ee5419e14adb34d7f970ab98105a45e6608018b168f023ca2e4810744abe",
-        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-int8-2025-10-07.tar.bz2",
-        "fallback_url": null
+        "url": "https://qw.badousoft.com/badouwork/statics/tts_models/sherpa-onnx-paraformer-zh-int8-2025-10-07.tar.bz2",
+        "fallback_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-paraformer-zh-int8-2025-10-07.tar.bz2"
       }
     }
   ]
