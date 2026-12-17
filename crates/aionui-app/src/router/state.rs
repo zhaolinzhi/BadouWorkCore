@@ -951,7 +951,8 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
     let pool = services.database.pool().clone();
     let repo: Arc<dyn aionui_db::IMeetingRecordingRepository> =
         Arc::new(aionui_db::SqliteMeetingRecordingRepository::new(pool.clone()));
-    let client_pref_service = ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool)));
+    let client_pref_service =
+        ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool.clone())));
     // 本地转写安装器：运行时与模型落在 data_dir/asr 下。
     let asr_paths = Arc::new(
         LocalAsrPaths::resolve(&services.data_dir.join("asr"))
@@ -964,7 +965,11 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
     ));
     let service = Arc::new(
         MeetingRecordingService::new(repo, (*chunk_store).clone(), (*workspace).clone(), client_pref_service)
-            .with_local_installer(asr_installer),
+            .with_local_installer(asr_installer)
+        .with_polish_deps(
+            Arc::new(aionui_db::SqliteProviderRepository::new(pool.clone())),
+            derive_encryption_key(&services.jwt_secret_raw),
+        ),
     );
     MeetingRecordingRouterState {
         service,

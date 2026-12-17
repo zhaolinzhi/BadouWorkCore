@@ -78,6 +78,7 @@ pub fn meeting_recording_routes(state: MeetingRecordingRouterState) -> Router {
             "/api/meeting-recordings/{id}/cancel-transcribe",
             post(cancel_transcribe),
         )
+        .route("/api/meeting-recordings/{id}/polish", post(polish_recording))
         .with_state(state)
         .merge(upload_router)
 }
@@ -202,5 +203,15 @@ async fn cancel_transcribe(
     Path(id): Path<String>,
 ) -> Result<Json<ApiResponse<()>>, ApiError> {
     state.service.cancel_transcription(&id, &user.id).await?;
+    Ok(Json(ApiResponse::ok(())))
+}
+
+/// `POST /api/meeting-recordings/{id}/polish` — 显式触发一次 LLM 整理。
+async fn polish_recording(
+    State(state): State<MeetingRecordingRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    state.service.polish_recording_now(&id, &user.id).await?;
     Ok(Json(ApiResponse::ok(())))
 }

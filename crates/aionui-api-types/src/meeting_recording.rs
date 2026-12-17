@@ -49,6 +49,11 @@ pub struct MeetingRecordingResponse {
     pub chunks: Vec<RecordingChunkResponse>,
     pub created_at: TimestampMs,
     pub updated_at: TimestampMs,
+    /// LLM 整理后的标准书面中文；`None` 表示尚未整理。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub polished_text: Option<String>,
+    /// `pending` | `running` | `done` | `failed`。
+    pub polish_status: String,
 }
 
 /// Response of `POST /api/meeting-recordings/{id}/transcribe` — the walk runs
@@ -94,9 +99,13 @@ mod tests {
             }],
             created_at: 100,
             updated_at: 200,
+            polished_text: Some("你好。".into()),
+            polish_status: "done".into(),
         };
         let json = serde_json::to_value(&rec).expect("serialize");
         assert_eq!(json["chunks"][0]["transcription"], "你好");
+        assert_eq!(json["polished_text"], "你好。");
+        assert_eq!(json["polish_status"], "done");
         assert_eq!(json["chunks"].as_array().unwrap().len(), 1);
     }
 

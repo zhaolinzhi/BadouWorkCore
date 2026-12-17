@@ -28,6 +28,10 @@ pub struct MeetingRecordingService {
     client_pref: ClientPrefService,
     /// 本地转写：安装器（组装引擎、查安装状态）。
     local_installer: Option<Arc<aionui_local_asr::Installer>>,
+    /// LLM 整理用：provider 仓储（取 base_url 与解密后的 api_key）。
+    provider_repo: Option<Arc<dyn aionui_db::IProviderRepository>>,
+    /// LLM 整理用：provider api_key 的解密密钥。
+    encryption_key: Option<[u8; 32]>,
     /// 已被请求取消的录音 id。转写 walker 在片与片之间检查它。
     cancelled: Arc<Mutex<HashSet<String>>>,
 }
@@ -45,6 +49,8 @@ impl MeetingRecordingService {
             workspace,
             client_pref,
             local_installer: None,
+            provider_repo: None,
+            encryption_key: None,
             cancelled: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -52,6 +58,15 @@ impl MeetingRecordingService {
     /// 注入本地转写安装器。未注入时本地引擎不可用（回落到报错而非 panic）。
     pub fn with_local_installer(mut self, installer: Arc<aionui_local_asr::Installer>) -> Self {
         self.local_installer = Some(installer);
+        self
+    }
+
+    /// 注入 LLM 整理所需依赖（provider 仓储 + 解密钥）。
+    ///
+    /// 未注入时整理直接跳过 —— 整理是**可选增强**，缺依赖不该影响转写。
+    pub fn with_polish_deps(mut self, repo: Arc<dyn aionui_db::IProviderRepository>, encryption_key: [u8; 32]) -> Self {
+        self.provider_repo = Some(repo);
+        self.encryption_key = Some(encryption_key);
         self
     }
 
@@ -103,6 +118,8 @@ impl MeetingRecordingService {
                 .collect(),
             created_at: row.created_at,
             updated_at: row.updated_at,
+            polished_text: row.polished_text.clone(),
+            polish_status: row.polish_status.clone(),
         })
     }
 
@@ -273,6 +290,8 @@ impl MeetingRecordingService {
         let client_pref = self.client_pref.clone();
         let cancelled = self.cancelled.clone();
         let local_installer = self.local_installer.clone();
+        // 整理依赖在 spawn 之前取好 —— 闭包是 `move` 的，拿不到 `&self`。
+        let polish_deps = self.polish_deps();
         // 后台任务独占一份 id —— 下面的返回值还要用它。
         let task_recording_id = recording_id.to_owned();
         let user_id = user_id.to_owned();
@@ -376,11 +395,32 @@ impl MeetingRecordingService {
                     }
                 }
             }
+
+            // 全部切片处理完后触发 LLM 整理（整段一次，避免跨片切断语句）。
+            // 按 `polish_enabled` 触发，与引擎无关 —— 整理解决的是
+            // 「口语/方言 → 标准书面中文」，远程引擎识别出的方言同样需要整理。
+            if config.polish_enabled {
+                polish_recording(&repo, &config, &user_id, &task_recording_id, &polish_deps).await;
+            }
         });
 
         Ok(TranscribeRecordingResponse {
             id: recording_id.to_owned(),
         })
+    }
+
+    /// 显式触发一次 LLM 整理（前端「重新整理」按钮 / 手动重试用）。
+    ///
+    /// 与转写后的自动整理走同一条路径，结果同样落 `polished_text`。
+    pub async fn polish_recording_now(&self, recording_id: &str, user_id: &str) -> Result<(), MeetingRecordingError> {
+        let exists = self.repo.get_recording(recording_id, user_id).await?.is_some();
+        if !exists {
+            return Err(MeetingRecordingError::RecordingNotFound(recording_id.to_owned()));
+        }
+        let config = RecordingSttConfig::load(&self.client_pref, user_id).await;
+        let deps = self.polish_deps();
+        polish_recording(&self.repo, &config, user_id, recording_id, &deps).await;
+        Ok(())
     }
 
     /// 协作式取消转写。
@@ -463,4 +503,141 @@ async fn transcribe_chunk_locally(
         }
         Err(e) => TranscribeOutcome::Failed { error: e.to_string() },
     }
+}
+
+/// 整理依赖的打包 —— 未配置时为 `None`，整理直接跳过。
+struct PolishDeps {
+    provider_repo: Arc<dyn aionui_db::IProviderRepository>,
+    encryption_key: [u8; 32],
+}
+
+impl MeetingRecordingService {
+    fn polish_deps(&self) -> Option<PolishDeps> {
+        let repo = self.provider_repo.clone()?;
+        let key = self.encryption_key?;
+        Some(PolishDeps {
+            provider_repo: repo,
+            encryption_key: key,
+        })
+    }
+}
+
+/// 整段整理：拼接全部已转写文本 → 调 LLM → 写回 `polished_text`。
+///
+/// 整理失败不影响转写结果 —— 原始文本始终可用，前端可手动重试。
+async fn polish_recording(
+    repo: &Arc<dyn IMeetingRecordingRepository>,
+    config: &RecordingSttConfig,
+    user_id: &str,
+    recording_id: &str,
+    deps: &Option<PolishDeps>,
+) {
+    let Some(deps) = deps else {
+        tracing::debug!("polish {recording_id}: skipped (provider deps not configured)");
+        return;
+    };
+
+    // 只有全部切片都转写成功才整理 —— 有失败片时原文不完整，整理会丢信息。
+    let chunks = match repo.list_chunks(recording_id, user_id).await {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!("polish {recording_id}: list chunks failed: {e}");
+            return;
+        }
+    };
+    if chunks.is_empty() || chunks.iter().any(|c| c.status != "transcribed") {
+        return;
+    }
+
+    let raw_text = chunks
+        .iter()
+        .map(|c| c.transcription.clone().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if raw_text.trim().is_empty() {
+        return;
+    }
+
+    let _ = repo
+        .update_recording_polish(recording_id, user_id, None, "running", None)
+        .await;
+
+    let (base_url, api_key, model) =
+        match resolve_polish_model(&deps.provider_repo, &deps.encryption_key, config, user_id).await {
+            Some(v) => v,
+            None => {
+                let _ = repo
+                    .update_recording_polish(
+                        recording_id,
+                        user_id,
+                        None,
+                        "failed",
+                        Some("no enabled provider configured for polishing"),
+                    )
+                    .await;
+                return;
+            }
+        };
+
+    let request = aionui_local_asr::polish::PolishRequest {
+        base_url,
+        api_key,
+        model,
+        raw_text,
+        language: Some(config.language.clone()),
+    };
+    match aionui_local_asr::polish::polish(&reqwest::Client::new(), &request).await {
+        Ok(polished) => {
+            let _ = repo
+                .update_recording_polish(recording_id, user_id, Some(&polished), "done", None)
+                .await;
+            tracing::info!(recording_id, "polish done");
+        }
+        Err(e) => {
+            tracing::warn!("polish {recording_id} failed: {e}");
+            let _ = repo
+                .update_recording_polish(recording_id, user_id, None, "failed", Some(&e.to_string()))
+                .await;
+        }
+    }
+}
+
+/// 解析整理用的模型：优先显式配置的 provider/model，否则取第一个启用且有
+/// base_url 的 provider 的首个模型。
+async fn resolve_polish_model(
+    provider_repo: &Arc<dyn aionui_db::IProviderRepository>,
+    encryption_key: &[u8; 32],
+    config: &RecordingSttConfig,
+    user_id: &str,
+) -> Option<(String, String, String)> {
+    let providers = provider_repo.list(user_id).await.ok()?;
+    for provider in providers {
+        if !provider.enabled {
+            continue;
+        }
+        let wanted_model = if config.polish_provider_id.is_empty() {
+            // 未指定 provider 时，用配置的 model（若有）或首个启用模型。
+            None
+        } else if provider.id == config.polish_provider_id {
+            Some(config.polish_model.as_str())
+        } else {
+            continue;
+        };
+        if provider.base_url.trim().is_empty() {
+            continue;
+        }
+        let api_key = aionui_common::decrypt_string(&provider.api_key_encrypted, encryption_key).ok()?;
+        let model = match wanted_model {
+            Some(m) if !m.is_empty() => m.to_owned(),
+            _ => first_provider_model(&provider.models)?,
+        };
+        return Some((provider.base_url.clone(), api_key, model));
+    }
+    None
+}
+
+/// 取 provider `models` JSON 数组里的首个模型 id。
+fn first_provider_model(models_json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(models_json).ok()?;
+    value.as_array()?.first()?.as_str().map(str::to_owned)
 }
