@@ -134,12 +134,10 @@ impl RecordingSttConfig {
             config.local_model_id = v.to_owned();
         }
         if let Some(v) = map.get("local_threads").and_then(|v| v.as_u64()) {
-            config.local_threads = Some(v.max(1).min(16) as u32);
+            config.local_threads = Some(v.clamp(1, 16) as u32);
         }
-        if let Some(v) = map.get("polish_enabled") {
-            if v.is_boolean() {
-                config.polish_enabled = v.as_bool().unwrap_or(true);
-            }
+        if let Some(v) = map.get("polish_enabled").and_then(|v| v.as_bool()) {
+            config.polish_enabled = v;
         }
         if let Some(v) = map.get("polish_provider_id").and_then(|v| v.as_str()) {
             config.polish_provider_id = v.to_owned();
@@ -507,14 +505,16 @@ mod tests {
             "polish_model": "gpt-4o-mini"
         });
         let map = raw.as_object().unwrap();
-        let mut config = RecordingSttConfig::default();
-        config.engine = parse_engine(map["engine"].as_str().unwrap());
-        config.local_runtime_id = map["local_runtime_id"].as_str().unwrap().to_owned();
-        config.local_model_id = map["local_model_id"].as_str().unwrap().to_owned();
-        config.local_threads = Some(map["local_threads"].as_u64().unwrap() as u32);
-        config.polish_enabled = map["polish_enabled"].as_bool().unwrap();
-        config.polish_provider_id = map["polish_provider_id"].as_str().unwrap().to_owned();
-        config.polish_model = map["polish_model"].as_str().unwrap().to_owned();
+        let config = RecordingSttConfig {
+            engine: parse_engine(map["engine"].as_str().unwrap()),
+            local_runtime_id: map["local_runtime_id"].as_str().unwrap().to_owned(),
+            local_model_id: map["local_model_id"].as_str().unwrap().to_owned(),
+            local_threads: Some(map["local_threads"].as_u64().unwrap().clamp(1, 16) as u32),
+            polish_enabled: map["polish_enabled"].as_bool().unwrap(),
+            polish_provider_id: map["polish_provider_id"].as_str().unwrap().to_owned(),
+            polish_model: map["polish_model"].as_str().unwrap().to_owned(),
+            ..Default::default()
+        };
 
         assert_eq!(config.engine, EngineKind::Local);
         assert_eq!(config.local_threads, Some(8));

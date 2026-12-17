@@ -8,6 +8,8 @@
 //! HTTP 调用在 [`polish`]，而「何时整理、失败如何降级」属于领域层
 //! （`aionui-meeting-recording` 的 service）。
 
+#![warn(clippy::disallowed_types)]
+
 pub mod archive;
 pub mod catalog;
 pub mod download;

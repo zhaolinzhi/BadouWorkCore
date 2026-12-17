@@ -1,3 +1,5 @@
+#![allow(clippy::disallowed_types)]
+
 //! 本地 ASR 路由。
 //!
 //! 路由前缀均为 `/api/local-asr`。service 不 import axum —— 本文件只做
