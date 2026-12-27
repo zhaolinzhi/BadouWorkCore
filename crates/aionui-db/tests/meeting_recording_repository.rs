@@ -256,3 +256,82 @@ async fn polish_update_for_another_user_is_not_found() {
         .expect_err("cross-user update must fail");
     assert!(matches!(err, DbError::NotFound(_)), "{err:?}");
 }
+
+// ---------------------------------------------------------------------------
+// 启动回填用的维护查询
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn list_rows_missing_text_only_returns_recordings_with_usable_transcripts() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    // 有可用转写、文本为空 —— 命中（这就是启动回填要修的行）。
+    repo.insert_recording(&recording_row("mr_fixable", USER_A))
+        .await
+        .unwrap();
+    let mut transcribed = chunk_row("rc_fixable", "mr_fixable", 0, USER_A);
+    transcribed.status = "transcribed".into();
+    transcribed.transcription = Some("有内容".into());
+    repo.insert_chunk(&transcribed).await.unwrap();
+
+    // 文本已存在 —— 不命中。
+    repo.insert_recording(&recording_row("mr_done", USER_A)).await.unwrap();
+    let mut done = chunk_row("rc_done", "mr_done", 0, USER_A);
+    done.status = "transcribed".into();
+    done.transcription = Some("有内容".into());
+    repo.insert_chunk(&done).await.unwrap();
+    repo.update_recording_polish("mr_done", USER_A, Some("整理稿"), "done", None)
+        .await
+        .unwrap();
+
+    // 转写成功但文本为空 —— 没有可回填的内容，不命中。
+    repo.insert_recording(&recording_row("mr_empty", USER_A)).await.unwrap();
+    let mut empty = chunk_row("rc_empty", "mr_empty", 0, USER_A);
+    empty.status = "transcribed".into();
+    empty.transcription = Some("".into());
+    repo.insert_chunk(&empty).await.unwrap();
+
+    // 还没有任何转写 —— 不命中。
+    repo.insert_recording(&recording_row("mr_pending", USER_A))
+        .await
+        .unwrap();
+    repo.insert_chunk(&chunk_row("rc_pending", "mr_pending", 0, USER_A))
+        .await
+        .unwrap();
+
+    // 分片转写失败 —— 命中（要把状态标成 failed 并写明原因）。
+    repo.insert_recording(&recording_row("mr_failed", USER_A))
+        .await
+        .unwrap();
+    let mut failed = chunk_row("rc_failed", "mr_failed", 0, USER_A);
+    failed.status = "failed".into();
+    failed.error = Some("HTTP 502".into());
+    repo.insert_chunk(&failed).await.unwrap();
+
+    let rows = repo.list_rows_missing_text(100).await.unwrap();
+    let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["mr_fixable", "mr_failed"],
+        "only rows with a conclusion must be returned"
+    );
+}
+
+#[tokio::test]
+async fn list_rows_missing_text_spans_users_and_honours_the_limit() {
+    let db = init_database_memory().await.unwrap();
+    let repo = SqliteMeetingRecordingRepository::new(db.pool().clone());
+
+    for (id, user) in [("mr_a", USER_A), ("mr_b", USER_B)] {
+        repo.insert_recording(&recording_row(id, user)).await.unwrap();
+        let mut chunk = chunk_row(&format!("rc_{id}"), id, 0, user);
+        chunk.status = "transcribed".into();
+        chunk.transcription = Some("内容".into());
+        repo.insert_chunk(&chunk).await.unwrap();
+    }
+
+    // 维护查询跨账号 —— 启动回填一次性处理所有账号。
+    assert_eq!(repo.list_rows_missing_text(100).await.unwrap().len(), 2);
+    assert_eq!(repo.list_rows_missing_text(1).await.unwrap().len(), 1);
+}

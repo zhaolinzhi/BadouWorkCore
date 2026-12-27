@@ -47,9 +47,6 @@ const WEBM_HEADER_MAX_BYTES: usize = 4096;
 /// 旧实现保持一致，伪装成 curl。
 const STT_USER_AGENT: &str = "curl/8.7.1";
 
-/// 错误正文里保留的最大长度，便于在 UI 上区分 502 / 401 / 400。
-const ERROR_BODY_SNIPPET_LEN: usize = 200;
-
 /// 录音专用的 STT 配置。
 #[derive(Debug, Clone)]
 pub struct RecordingSttConfig {
@@ -385,13 +382,10 @@ pub fn timestamp_ms() -> i64 {
 }
 
 /// 把错误响应正文压成一行短摘要，便于在 UI 上区分不同的失败原因。
+///
+/// 实现在 `aionui-local-asr`（与整理错误共用同一条规则），这里只保留转发。
 pub fn error_body_snippet(body: &str) -> String {
-    body.chars()
-        .take(ERROR_BODY_SNIPPET_LEN)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    aionui_local_asr::polish::error_body_snippet(body)
 }
 
 #[cfg(test)]
@@ -524,6 +518,7 @@ mod tests {
     #[test]
     fn error_body_snippets_are_collapsed_to_one_line() {
         assert_eq!(error_body_snippet("a\n  b\tc"), "a b c");
-        assert_eq!(error_body_snippet(&"x".repeat(500)).len(), ERROR_BODY_SNIPPET_LEN);
+        // 截断上限由共享实现（aionui-local-asr::polish）持有。
+        assert!(error_body_snippet(&"x".repeat(500)).chars().count() <= 200);
     }
 }

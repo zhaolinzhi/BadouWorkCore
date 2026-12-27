@@ -77,6 +77,10 @@ pub fn extract_polished_text(body: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// 错误正文里保留的最大长度 —— 足够装下网关的诊断 JSON（如
+/// `system disk overloaded`），又不至于把 polish_error 撑爆。
+const ERROR_BODY_SNIPPET_LEN: usize = 200;
+
 /// 发起一次整理调用。
 pub async fn polish(client: &reqwest::Client, req: &PolishRequest) -> Result<String, LocalAsrError> {
     let body = json!({
@@ -91,19 +95,42 @@ pub async fn polish(client: &reqwest::Client, req: &PolishRequest) -> Result<Str
         .json(&body)
         .send()
         .await
-        .map_err(|e| LocalAsrError::Download(format!("polish request failed: {e}")))?;
+        .map_err(|e| LocalAsrError::Polish(format!("request failed: {e}")))?;
 
     let status = response.status();
     if !status.is_success() {
-        return Err(LocalAsrError::Download(format!("polish HTTP {status}")));
+        // 网关的诊断正文（如 new-api 的 system_disk_overloaded）是排障的关键
+        // 证据，必须随状态一起落库 —— 只留 "HTTP 503" 等于丢掉根因。
+        let snippet = response
+            .text()
+            .await
+            .map(|t| error_body_snippet(&t))
+            .unwrap_or_default();
+        let detail = if snippet.is_empty() {
+            format!("polish HTTP {status}")
+        } else {
+            format!("polish HTTP {status}: {snippet}")
+        };
+        return Err(LocalAsrError::Polish(detail));
     }
     let parsed: Value = response
         .json()
         .await
-        .map_err(|e| LocalAsrError::Download(format!("polish response was not JSON: {e}")))?;
+        .map_err(|e| LocalAsrError::Polish(format!("response was not JSON: {e}")))?;
 
     extract_polished_text(&parsed)
         .ok_or_else(|| LocalAsrError::InvalidRequest("polish response carried no usable text".into()))
+}
+
+/// 把错误响应正文压成一行短摘要：截断到 [`ERROR_BODY_SNIPPET_LEN`] 个 char，
+/// 空白折叠。与 `aionui-meeting-recording::stt::error_body_snippet` 的规则一致。
+pub fn error_body_snippet(body: &str) -> String {
+    body.chars()
+        .take(ERROR_BODY_SNIPPET_LEN)
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
@@ -119,6 +146,28 @@ mod tests {
             "prompt must ask for standard written Chinese"
         );
         assert!(p.contains("方言"), "prompt must mention dialects");
+    }
+
+    #[test]
+    fn a_gateway_diagnosis_body_is_kept_in_the_error_snippet() {
+        // 回归：网关的诊断正文（disk overloaded 这类）必须随错误一起可见，
+        // 只留 "HTTP 503" 等于丢掉根因。
+        let body =
+            r#"{"error":{"message":"system disk overloaded (current: 98.7%, threshold: 95%)","type":"new_api_error"}}"#;
+        let snippet = error_body_snippet(body);
+        assert!(snippet.contains("system disk overloaded"), "got: {snippet}");
+        assert!(snippet.contains("98.7%"), "got: {snippet}");
+    }
+
+    #[test]
+    fn the_snippet_is_collapsed_to_one_line() {
+        assert_eq!(error_body_snippet("a\n  b\tc"), "a b c");
+    }
+
+    #[test]
+    fn the_snippet_is_truncated_to_the_cap() {
+        let snippet = error_body_snippet(&"x".repeat(500));
+        assert!(snippet.chars().count() <= ERROR_BODY_SNIPPET_LEN);
     }
 
     #[test]

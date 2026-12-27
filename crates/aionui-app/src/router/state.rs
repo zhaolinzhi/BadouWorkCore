@@ -357,6 +357,15 @@ pub async fn build_module_states(
         .recover_stale_runtime_state_on_startup()
         .await;
 
+    // 启动回填：给「已转写完成但成品文本为空」的存量录音补上分片合并全文。
+    // 幂等且只动需要的行 —— 失败不阻断启动。
+    if let Err(error) = states.meeting_recording.service.backfill_legacy_transcripts().await {
+        tracing::warn!(
+            error = %error,
+            "startup: meeting recording legacy transcript backfill failed"
+        );
+    }
+
     Ok((states, channel_components))
 }
 
@@ -968,7 +977,10 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
             .with_polish_deps(
                 Arc::new(aionui_db::SqliteProviderRepository::new(pool.clone())),
                 derive_encryption_key(&services.jwt_secret_raw),
-            ),
+            )
+            // 整理候选排序用「用户最近在用的模型」——会话仓储给出
+            // provider_id + model，和聊天走的是同一套选择。
+            .with_conversation_repo(Arc::new(aionui_db::SqliteConversationRepository::new(pool.clone()))),
     );
     MeetingRecordingRouterState {
         service,

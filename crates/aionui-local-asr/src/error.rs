@@ -19,6 +19,11 @@ pub enum LocalAsrError {
     #[error("Download failed: {0}")]
     Download(String),
 
+    /// LLM 整理调用失败（网络层、HTTP 状态或响应不合规）。
+    /// 独立成变体是因为 `Download failed:` 的措辞对整理请求有误导性。
+    #[error("Polish failed: {0}")]
+    Polish(String),
+
     /// 校验失败（sha256 不符）。
     #[error("Checksum mismatch for '{path}': expected {expected}, got {actual}")]
     ChecksumMismatch {

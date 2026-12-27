@@ -99,6 +99,31 @@ impl IMeetingRecordingRepository for SqliteMeetingRecordingRepository {
         Ok(rows)
     }
 
+    async fn list_rows_missing_text(&self, limit: u32) -> Result<Vec<MeetingRecordingRow>, DbError> {
+        // 跨用户是刻意的：启动回填一次性修复所有账号的存量行，行级写入仍按
+        // user_id 过滤（update_recording_polish）。
+        //
+        // 命中条件是「还没有文本，但已经有结论」：有可用转写（能补合并原文）
+        // 或有转写失败的分片（该把状态标成 failed 并写明原因）。全空转写、
+        // 全 pending 的行没有可写的内容，交由正常流程处理。
+        let rows = sqlx::query_as::<_, MeetingRecordingRow>(
+            "SELECT r.* FROM meeting_recordings r \
+             WHERE r.polished_text IS NULL \
+               AND EXISTS (SELECT 1 FROM recording_chunks c \
+                           WHERE c.recording_id = r.id \
+                             AND ((c.status = 'transcribed' \
+                                   AND c.transcription IS NOT NULL \
+                                   AND TRIM(c.transcription) <> '') \
+                                  OR c.status = 'failed')) \
+             ORDER BY r.created_at ASC \
+             LIMIT ?",
+        )
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     async fn update_chunk_transcribed(
         &self,
         chunk_id: &str,
