@@ -148,6 +148,26 @@ impl INoteRepository for SqliteNoteRepository {
         Ok(rows)
     }
 
+    async fn search_by_keyword(&self, keyword: &str, user_id: &str, limit: i64) -> Result<Vec<NoteRow>, DbError> {
+        // The keyword is user input: `%` / `_` / `\` are LIKE wildcards and must
+        // be escaped, otherwise a keyword of "%" would match every note.
+        let pattern = format!("%{}%", escape_like_pattern(keyword));
+        let rows = sqlx::query_as::<_, NoteRow>(
+            "SELECT * FROM notes \
+             WHERE user_id = ? \
+               AND (title LIKE ? ESCAPE '\\' OR summary LIKE ? ESCAPE '\\') \
+             ORDER BY updated_at DESC \
+             LIMIT ?",
+        )
+        .bind(user_id)
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     async fn get_by_file_path(&self, file_path: &str, user_id: &str) -> Result<Option<NoteRow>, DbError> {
         let row = sqlx::query_as::<_, NoteRow>("SELECT * FROM notes WHERE file_path = ? AND user_id = ?")
             .bind(file_path)
@@ -235,6 +255,19 @@ impl INoteRepository for SqliteNoteRepository {
 }
 
 // ── Dynamic bind helpers ────────────────────────────────────────────
+
+/// Escape the `LIKE` wildcards so a keyword containing `%`, `_` or `\` matches
+/// literally instead of turning into a pattern.
+fn escape_like_pattern(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for ch in input.chars() {
+        if matches!(ch, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
 
 #[derive(Debug, Clone)]
 enum BindValue {
@@ -541,5 +574,57 @@ mod tests {
         // ON CONFLICT keeps the original id; notebook_id is updated.
         assert_eq!(stored2.id, "nt_up1");
         assert_eq!(stored2.notebook_id.as_deref(), Some("nb_other"));
+    }
+
+    #[tokio::test]
+    async fn search_by_keyword_matches_title_and_summary() {
+        let (repo, _db) = setup().await;
+        let mut row = make_row("nt_hit", "notes/nt_hit.md", None);
+        row.title = "Tokyo itinerary".into();
+        repo.insert(&row).await.unwrap();
+
+        let hits = repo.search_by_keyword("tokyo", USER, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, "nt_hit");
+
+        // The summary ("Day 1 plan") is searched too.
+        let hits = repo.search_by_keyword("Day 1", USER, 10).await.unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn search_by_keyword_is_scoped_to_the_user() {
+        let (repo, _db) = setup().await;
+        repo.insert(&make_row("nt_alice", "notes/nt_alice.md", None))
+            .await
+            .unwrap();
+
+        let hits = repo.search_by_keyword("Tokyo", "user_bob", 10).await.unwrap();
+        assert!(hits.is_empty(), "another account's notes must stay invisible");
+    }
+
+    #[tokio::test]
+    async fn search_by_keyword_respects_the_limit() {
+        let (repo, _db) = setup().await;
+        for i in 0..5 {
+            let mut row = make_row(&format!("nt_{i}"), &format!("notes/nt_{i}.md"), None);
+            row.title = "Same title".into();
+            repo.insert(&row).await.unwrap();
+        }
+
+        let hits = repo.search_by_keyword("Same", USER, 2).await.unwrap();
+        assert_eq!(hits.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn search_by_keyword_treats_wildcards_literally() {
+        let (repo, _db) = setup().await;
+        repo.insert(&make_row("nt_plain", "notes/nt_plain.md", None))
+            .await
+            .unwrap();
+
+        // Unescaped, '%' would match every row.
+        let hits = repo.search_by_keyword("%", USER, 10).await.unwrap();
+        assert!(hits.is_empty(), "'%' must be matched literally, got {hits:?}");
     }
 }

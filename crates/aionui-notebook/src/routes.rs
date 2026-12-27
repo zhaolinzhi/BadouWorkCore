@@ -12,8 +12,9 @@ use axum::routing::{get, post};
 use tower_http::limit::RequestBodyLimitLayer;
 
 use aionui_api_types::{
-    ApiResponse, CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse,
-    StarToggleResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
+    ApiResponse, CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteContentPageResponse, NoteContentQuery,
+    NoteResponse, NotebookResponse, NotesSearchResponse, SearchNotesQuery, StarToggleResponse, TagsListResponse,
+    UpdateNoteRequest, UpdateNotebookRequest,
 };
 use aionui_auth::CurrentUser;
 use aionui_common::ApiError;
@@ -100,8 +101,13 @@ pub fn notebook_routes(state: NotebookRouterState) -> Router {
         )
         // Notes (top-level)
         .route("/api/notes", get(list_notes).post(create_note_top))
+        // 关键词搜索:命中标题/摘要/正文。独立路径而不是 `?q=` —— 搜索的返回
+        // 形状(只含 id/标题/摘要)与普通列表不同,分开放免得一个查询参数改形状。
+        .route("/api/notes/search", get(search_notes))
         .route("/api/notes/{id}", get(get_note).put(update_note).delete(delete_note))
         .route("/api/notes/{id}/raw", get(get_note_raw))
+        // 分页读正文:按字符分页,给模型按需取长笔记用。
+        .route("/api/notes/{id}/content", get(get_note_content))
         .route("/api/notes/{id}/star", post(toggle_star))
         // 笔记图片:按正文里的相对路径取回。
         .route("/api/notes/assets/{note_id}/{file_name}", get(get_note_asset))
@@ -212,6 +218,21 @@ async fn create_note_top(
     Ok((StatusCode::CREATED, Json(ApiResponse::ok(note))))
 }
 
+/// `GET /api/notes/search` — 按关键词搜索当前账号的笔记。
+///
+/// 命中标题、摘要与正文；返回 `id` / `title` / `summary`，不含本地路径。
+async fn search_notes(
+    State(state): State<NotebookRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<SearchNotesQuery>,
+) -> Result<Json<ApiResponse<NotesSearchResponse>>, ApiError> {
+    let hits = state
+        .service
+        .search_notes(&query.q, &user.id, query.limit.map(|limit| limit as usize))
+        .await?;
+    Ok(Json(ApiResponse::ok(NotesSearchResponse { hits })))
+}
+
 /// `GET /api/notes/{id}` — 获取笔记元数据（含标签）。
 async fn get_note(
     State(state): State<NotebookRouterState>,
@@ -238,6 +259,23 @@ async fn get_note_raw(
         raw.content,
     )
         .into_response())
+}
+
+/// `GET /api/notes/{id}/content` — 分页读取笔记正文。
+///
+/// `offset` / `length` 都按字符计。响应带 `total_chars` 与 `has_more`，
+/// 调用方据此决定要不要继续翻页。
+async fn get_note_content(
+    State(state): State<NotebookRouterState>,
+    Extension(user): Extension<CurrentUser>,
+    Path(id): Path<String>,
+    Query(query): Query<NoteContentQuery>,
+) -> Result<Json<ApiResponse<NoteContentPageResponse>>, ApiError> {
+    let page = state
+        .service
+        .get_note_content_page(&id, &user.id, query.offset.unwrap_or(0), query.length)
+        .await?;
+    Ok(Json(ApiResponse::ok(page)))
 }
 
 /// `PUT /api/notes/{id}` — 更新笔记。

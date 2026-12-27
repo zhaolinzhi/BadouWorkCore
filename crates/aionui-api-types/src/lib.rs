@@ -139,8 +139,9 @@ pub use meeting_recording::{
     TranscribeRecordingResponse,
 };
 pub use notebook::{
-    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse, RawNoteResponse,
-    StarToggleResponse, TagResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
+    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteContentPageResponse, NoteContentQuery, NoteResponse,
+    NoteSearchHit, NotebookResponse, NotesSearchResponse, RawNoteResponse, SearchNotesQuery, StarToggleResponse,
+    TagResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
 };
 pub use office::{
     CellCoord, CellRange, ConversionResultDto, ConversionTarget, DocumentConversionRequest, DocumentConversionResponse,
