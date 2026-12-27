@@ -320,6 +320,10 @@ pub fn create_router_with_all_state(services: &AppServices, states: ModuleStates
     let team_authenticated =
         team_routes(states.team.clone()).route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
 
+    // Conversation-level subagent routes protected by auth middleware
+    let subagent_authenticated = aionui_subagent::subagent_routes(states.subagent.clone())
+        .route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
+
     // Cron routes protected by auth middleware
     let cron_authenticated =
         cron_routes(states.cron).route_layer(from_fn_with_state(auth_mw_state.clone(), auth_middleware));
@@ -390,6 +394,7 @@ pub fn create_router_with_all_state(services: &AppServices, states: ModuleStates
         .merge(skill_authenticated)
         .merge(channel_authenticated)
         .merge(team_authenticated)
+        .merge(subagent_authenticated)
         .merge(cron_authenticated)
         .merge(office_authenticated)
         .merge(shell_authenticated)

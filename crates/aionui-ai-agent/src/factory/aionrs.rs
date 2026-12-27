@@ -7,7 +7,8 @@ use aion_config::config::{McpServerConfig, TransportType};
 use aion_types::message::ImageInputCapability;
 use aionui_api_types::{
     AionrsBuildExtra, ModelImageInputCapability, ModelOpenAiApiMode, ModelSettings, ModelToolWireShape,
-    SessionMcpServer, SessionMcpTransport, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
+    SUBAGENT_MCP_SERVER_NAME, SessionMcpServer, SessionMcpTransport, SubagentMcpStdioConfig, TEAM_MCP_SERVER_NAME,
+    TeamMcpStdioConfig,
 };
 use aionui_common::ProviderWithModel;
 use aionui_db::IMcpServerRepository;
@@ -746,11 +747,20 @@ async fn ensure_stdio_launch(
     Ok((resolved.program.to_string_lossy().into_owned(), final_args, final_env))
 }
 
+/// MCP servers derived from the conversation's build overrides.
+///
+/// Layout mirrors the ACP assembler: `[team?, subagent?, ...user_mcp_servers]`
+/// — the coordination bridges come first, the user's own servers are added
+/// afterwards by the caller.
 fn resolve_mcp_servers(overrides: &AionrsBuildExtra) -> HashMap<String, McpServerConfig> {
+    let mut servers = HashMap::new();
     if let Some(cfg) = &overrides.team_mcp_stdio_config {
-        return team_mcp_to_config(cfg);
+        servers.extend(team_mcp_to_config(cfg));
     }
-    HashMap::new()
+    if let Some(cfg) = &overrides.subagent_mcp_stdio_config {
+        servers.extend(subagent_mcp_to_config(cfg));
+    }
+    servers
 }
 
 fn team_mcp_to_config(cfg: &TeamMcpStdioConfig) -> HashMap<String, McpServerConfig> {
@@ -771,6 +781,31 @@ fn team_mcp_to_config(cfg: &TeamMcpStdioConfig) -> HashMap<String, McpServerConf
     };
 
     HashMap::from([(TEAM_MCP_SERVER_NAME.to_owned(), server)])
+}
+
+/// The conversation-level subagent bridge: the parent conversation's agent
+/// dials the per-parent loopback server through the stdio bridge.
+fn subagent_mcp_to_config(cfg: &SubagentMcpStdioConfig) -> HashMap<String, McpServerConfig> {
+    let mut env = HashMap::new();
+    env.insert(SubagentMcpStdioConfig::ENV_PORT.into(), cfg.port.to_string());
+    env.insert(SubagentMcpStdioConfig::ENV_TOKEN.into(), cfg.token.clone());
+    env.insert(
+        SubagentMcpStdioConfig::ENV_PARENT_ID.into(),
+        cfg.parent_conversation_id.clone(),
+    );
+
+    let server = McpServerConfig {
+        transport: TransportType::Stdio,
+        command: Some(cfg.binary_path.clone()),
+        args: Some(vec!["mcp-subagent-stdio".into()]),
+        env: Some(env),
+        url: None,
+        headers: None,
+        deferred: Some(false),
+        startup_timeout_ms: None,
+    };
+
+    HashMap::from([(SUBAGENT_MCP_SERVER_NAME.to_owned(), server)])
 }
 
 /// Try to load an existing aionrs session from one of the workspace-local
@@ -1858,6 +1893,61 @@ mod tests {
 
         let result = resolve_mcp_servers(&overrides);
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn resolve_mcp_servers_injects_the_subagent_bridge() {
+        let overrides = AionrsBuildExtra {
+            backend: Some("aionrs".into()),
+            subagent_mcp_stdio_config: Some(SubagentMcpStdioConfig {
+                parent_conversation_id: "conv-1".into(),
+                port: 9100,
+                token: "tok".into(),
+                binary_path: "/usr/bin/backend".into(),
+            }),
+            ..Default::default()
+        };
+
+        let result = resolve_mcp_servers(&overrides);
+        assert_eq!(result.len(), 1);
+        assert!(result.contains_key(SUBAGENT_MCP_SERVER_NAME));
+
+        let server = &result[SUBAGENT_MCP_SERVER_NAME];
+        assert_eq!(server.transport, TransportType::Stdio);
+        assert_eq!(server.command.as_deref(), Some("/usr/bin/backend"));
+        assert_eq!(server.args.as_deref(), Some(&["mcp-subagent-stdio".to_owned()][..]));
+        assert_eq!(server.deferred, Some(false));
+
+        let env = server.env.as_ref().unwrap();
+        assert_eq!(env.get("SUBAGENT_MCP_PORT"), Some(&"9100".to_owned()));
+        assert_eq!(env.get("SUBAGENT_MCP_TOKEN"), Some(&"tok".to_owned()));
+        assert_eq!(env.get("SUBAGENT_PARENT_CONVERSATION_ID"), Some(&"conv-1".to_owned()));
+    }
+
+    #[test]
+    fn resolve_mcp_servers_carries_team_and_subagent_together() {
+        let overrides = AionrsBuildExtra {
+            backend: Some("aionrs".into()),
+            team_mcp_stdio_config: Some(TeamMcpStdioConfig {
+                team_id: "team-42".into(),
+                port: 9000,
+                token: "tok".into(),
+                slot_id: "slot-1".into(),
+                binary_path: "/usr/bin/backend".into(),
+            }),
+            subagent_mcp_stdio_config: Some(SubagentMcpStdioConfig {
+                parent_conversation_id: "conv-1".into(),
+                port: 9100,
+                token: "tok".into(),
+                binary_path: "/usr/bin/backend".into(),
+            }),
+            ..Default::default()
+        };
+
+        let result = resolve_mcp_servers(&overrides);
+        assert_eq!(result.len(), 2);
+        assert!(result.contains_key(TEAM_MCP_SERVER_NAME));
+        assert!(result.contains_key(SUBAGENT_MCP_SERVER_NAME));
     }
 
     #[test]

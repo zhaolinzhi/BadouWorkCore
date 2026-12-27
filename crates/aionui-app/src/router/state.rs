@@ -147,6 +147,7 @@ pub struct ModuleStates {
     pub skill: SkillRouterState,
     pub channel: ChannelRouterState,
     pub team: TeamRouterState,
+    pub subagent: aionui_subagent::SubagentRouterState,
     pub cron: CronRouterState,
     pub office: OfficeRouterState,
     pub shell: ShellRouterState,
@@ -336,6 +337,9 @@ pub async fn build_module_states(
                 backend_binary_path.clone(),
                 assistant.service.clone(),
             )
+        }),
+        subagent: build_module_state_phase(&boot, "subagent", || {
+            build_subagent_state(services, backend_binary_path.clone())
         }),
         cron,
         office: build_module_state_phase(&boot, "office", || build_office_state(services)),
@@ -795,6 +799,38 @@ pub fn build_team_state(
         service,
         active_leases: services.active_lease_registry.clone(),
     }
+}
+
+/// Build the default `SubagentRouterState` from application services.
+///
+/// The subagent domain reuses the app's conversation service (same instance
+/// the conversation routes use) so a child conversation created for a subagent
+/// is an ordinary conversation row.
+pub fn build_subagent_state(
+    services: &AppServices,
+    backend_binary_path: Arc<std::path::PathBuf>,
+) -> aionui_subagent::SubagentRouterState {
+    let pool = services.database.pool().clone();
+    let conv_repo: Arc<dyn IConversationRepository> = Arc::new(SqliteConversationRepository::new(pool.clone()));
+    let adapters = Arc::new(
+        crate::router::subagent_conversation_adapters::SubagentConversationAdapters::new(
+            services.conversation_service.clone(),
+            conv_repo,
+            services.worker_task_manager.clone(),
+        ),
+    );
+    let conversation_port: Arc<dyn aionui_subagent::SubagentConversationPort> = adapters;
+    let service = Arc::new(aionui_subagent::SubagentService::new(
+        services.conversation_service.clone(),
+        conversation_port,
+        aionui_subagent::SubagentEventEmitter::new(services.event_bus.clone()),
+        backend_binary_path.to_string_lossy().into_owned(),
+    ));
+    // Cascade: deleting a parent conversation must tear down its subagent
+    // slots and kill any running child runtime (same hook chain as cron and
+    // the worker task manager).
+    services.conversation_service.with_delete_hook(service.clone());
+    aionui_subagent::SubagentRouterState { service }
 }
 
 /// Build the default `CronRouterState` from application services.

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::TeamMcpStdioConfig;
+use crate::{SubagentMcpStdioConfig, TeamMcpStdioConfig};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -89,6 +89,11 @@ pub struct AcpBuildExtra {
     pub cron_job_id: Option<String>,
     #[serde(default)]
     pub team_mcp_stdio_config: Option<TeamMcpStdioConfig>,
+    /// Conversation-level subagent MCP bridge (see [`SubagentMcpStdioConfig`]).
+    /// Persisted in the PARENT conversation's extra; folded into
+    /// `session/new.mcp_servers` the same way as the team config.
+    #[serde(default)]
+    pub subagent_mcp_stdio_config: Option<SubagentMcpStdioConfig>,
     #[serde(default)]
     pub mcp_server_ids: Option<Vec<String>>,
     #[serde(default)]
@@ -126,6 +131,11 @@ pub struct AionrsBuildExtra {
     pub session_mode: Option<String>,
     #[serde(default)]
     pub team_mcp_stdio_config: Option<TeamMcpStdioConfig>,
+    /// Conversation-level subagent MCP bridge (see [`SubagentMcpStdioConfig`]).
+    /// Persisted in the PARENT conversation's extra; folded into
+    /// `session/new.mcp_servers` the same way as the team config.
+    #[serde(default)]
+    pub subagent_mcp_stdio_config: Option<SubagentMcpStdioConfig>,
     #[serde(default)]
     pub mcp_server_ids: Option<Vec<String>>,
     #[serde(default)]

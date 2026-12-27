@@ -32,6 +32,7 @@ mod response;
 mod runtime;
 mod shell;
 mod skill;
+mod subagent;
 mod system;
 mod team;
 mod team_mcp;
@@ -181,6 +182,11 @@ pub use skill::{
     ScanForSkillsRequest, ScanForSkillsResponse, ScannedSkillResponse, SkillImportLimitsResponse,
     SkillImportRecordResponse, SkillListItemResponse, SkillPathsResponse, SkillSourceResponse,
     WriteAssistantRuleRequest,
+};
+pub use subagent::{
+    SUBAGENT_MCP_SERVER_NAME, SubagentCancelResponse, SubagentEnableResponse, SubagentItem, SubagentListResponse,
+    SubagentMcpRuntimeConfig, SubagentMcpStdioConfig, SubagentSessionBinding, SubagentSpawnedPayload, SubagentStatus,
+    SubagentStatusChangedPayload,
 };
 pub use system::{
     ClientPreferencesResponse, FeedbackDiagnosticsContextResponse, FeedbackDiagnosticsPrivacyResponse,

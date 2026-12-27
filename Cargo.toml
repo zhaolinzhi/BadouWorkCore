@@ -21,6 +21,7 @@ members = [
     "crates/aionui-channel",
     "crates/aionui-team-prompts",
     "crates/aionui-team",
+    "crates/aionui-subagent",
     "crates/aionui-project",
     "crates/aionui-cron",
     "crates/aionui-assistant",
@@ -57,6 +58,7 @@ aionui-extension = { path = "crates/aionui-extension" }
 aionui-channel = { path = "crates/aionui-channel" }
 aionui-team-prompts = { path = "crates/aionui-team-prompts" }
 aionui-team = { path = "crates/aionui-team" }
+aionui-subagent = { path = "crates/aionui-subagent" }
 aionui-project = { path = "crates/aionui-project" }
 aionui-cron = { path = "crates/aionui-cron" }
 aionui-assistant = { path = "crates/aionui-assistant" }

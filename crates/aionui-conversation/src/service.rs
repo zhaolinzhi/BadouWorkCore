@@ -23,8 +23,9 @@ use aionui_api_types::{
     CreateConversationRequest, EnsureConversationRuntimeResponse, ForkCapabilityView, ForkConversationRequest,
     ListConversationsQuery, ListMessagesQuery, MessageListResponse, MessageResponse, MessageSearchResponse,
     PromptCapabilityView, SearchMessagesQuery, SendMessageRequest, SendMessageResponse, SessionMcpServer,
-    SessionMcpTransport, TeamSessionBinding, UpdateConversationArtifactRequest, UpdateConversationRequest,
-    WebSocketMessage, assistant_avatar_response_value, assistant_avatar_response_value_with_version,
+    SessionMcpTransport, SubagentSessionBinding, TeamSessionBinding, UpdateConversationArtifactRequest,
+    UpdateConversationRequest, WebSocketMessage, assistant_avatar_response_value,
+    assistant_avatar_response_value_with_version,
 };
 use aionui_common::{
     AgentKillReason, AgentType, ConversationSource, ConversationStatus, ErrorChain, MessageType, OnConversationDelete,
@@ -2642,6 +2643,16 @@ impl ConversationService {
         let mut extra: serde_json::Value = serde_json::from_str(&parent.extra)
             .map_err(|e| ConversationError::internal(format!("Invalid parent extra JSON: {e}")))?;
         if let Some(obj) = extra.as_object_mut() {
+            // Forking a subagent conversation yields an ORDINARY conversation:
+            // the user continues it themselves. Drop the subagent ownership
+            // marker (and its runtime seeds) so the fork is not rejected by
+            // the subagent gateway.
+            if obj.remove("parentConversationId").is_some() {
+                obj.remove("subagent_mcp_stdio_config");
+                obj.remove("session_mode");
+                obj.remove("backend");
+                obj.remove("current_model_id");
+            }
             obj.insert(
                 "fork".to_owned(),
                 serde_json::to_value(aionui_api_types::ForkSpec {
@@ -3343,6 +3354,20 @@ impl ConversationService {
             });
         }
 
+        if let Some(parent_conversation_id) = subagent_parent_id_from_extra(&row.extra) {
+            info!(
+                conversation_id = %conversation_id,
+                parent_conversation_id = %parent_conversation_id,
+                outcome = "rejected",
+                error_code = "FORBIDDEN",
+                "Ordinary send rejected for subagent-owned conversation"
+            );
+            return Err(ConversationError::SubagentRuntimeRequired {
+                conversation_id: conversation_id.to_owned(),
+                parent_conversation_id,
+            });
+        }
+
         reject_deprecated_runtime_row(&row)?;
 
         // Resolve file attachments at the send boundary before any persist/claim
@@ -3875,6 +3900,17 @@ impl ConversationService {
             });
         }
 
+        if let Some(parent_conversation_id) = subagent_parent_id_from_extra(&row.extra) {
+            info!(
+                conversation_id,
+                parent_conversation_id, "Rejected standalone runtime ensure for subagent-owned conversation"
+            );
+            return Err(ConversationError::SubagentRuntimeRequired {
+                conversation_id: conversation_id.to_owned(),
+                parent_conversation_id,
+            });
+        }
+
         let (agent, recovered) = self
             .ensure_runtime_agent(user_id, conversation_id, task_manager, "runtime_ensure")
             .await?;
@@ -4362,6 +4398,16 @@ fn strip_request_fork_spec(extra: &mut serde_json::Value) {
 
 fn team_id_from_extra(extra: &str) -> Option<String> {
     TeamSessionBinding::team_id_marker_from_extra_str(extra)
+}
+
+/// Parent conversation id when this conversation is a subagent child.
+///
+/// A subagent conversation is driven by its parent agent's turn — the
+/// conversation APIs that would let a user (or a second agent) drive it
+/// directly are rejected. Forking is allowed and strips the marker, so the
+/// fork becomes an ordinary conversation.
+fn subagent_parent_id_from_extra(extra: &str) -> Option<String> {
+    SubagentSessionBinding::parent_marker_from_extra_str(extra)
 }
 
 fn normalize_workspace_path(workspace: &str) -> Result<String, ConversationError> {

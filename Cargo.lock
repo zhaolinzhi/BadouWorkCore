@@ -422,6 +422,7 @@ dependencies = [
  "aionui-runtime",
  "aionui-session",
  "aionui-shell",
+ "aionui-subagent",
  "aionui-system",
  "aionui-team",
  "aionui-team-prompts",
@@ -982,6 +983,26 @@ dependencies = [
  "tracing",
  "which 7.0.3",
  "wiremock",
+]
+
+[[package]]
+name = "aionui-subagent"
+version = "0.1.64"
+dependencies = [
+ "aionui-ai-agent",
+ "aionui-api-types",
+ "aionui-common",
+ "aionui-conversation",
+ "aionui-db",
+ "aionui-realtime",
+ "async-trait",
+ "axum",
+ "dashmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
