@@ -1445,6 +1445,16 @@ fn append_filter_conditions(filters: &ConversationFilters, where_parts: &mut Vec
         where_parts.push("c.pinned = ?".to_string());
         binds.push(BindValue::Bool(pinned));
     }
+    if filters.exclude_subagent_children {
+        // A subagent child carries the parent marker in `extra`
+        // (`parentConversationId`). `CASE WHEN json_valid(...)` keeps rows
+        // with malformed legacy JSON visible (the service skips them with a
+        // warning) instead of letting `json_extract` fail the whole query.
+        where_parts.push(
+            "(CASE WHEN json_valid(c.extra) THEN json_extract(c.extra, '$.parentConversationId') END IS NULL)"
+                .to_string(),
+        );
+    }
 }
 
 /// Builds a count query and bind values for the total (ignoring cursor).
@@ -1800,6 +1810,58 @@ mod tests {
         assert_eq!(result.items[0].name, "Third");
         assert_eq!(result.items[1].name, "Second");
         assert_eq!(result.items[2].name, "First");
+    }
+
+    #[tokio::test]
+    async fn list_can_hide_subagent_children() {
+        let (repo, _db) = setup().await;
+
+        let mut parent = sample_conversation(SYSTEM_USER_ID);
+        parent.name = "Parent".to_string();
+        parent.updated_at = 1000;
+        repo.create(&parent).await.unwrap();
+
+        // A subagent child carries the parent marker in `extra`.
+        let mut child = sample_conversation(SYSTEM_USER_ID);
+        child.name = "Subagent child".to_string();
+        child.updated_at = 2000;
+        child.extra = r#"{"workspace":"/home/user/project","parentConversationId":"conv-parent"}"#.to_string();
+        repo.create(&child).await.unwrap();
+
+        // Without the filter both rows are listed (the child is a real row).
+        let all = repo
+            .list_paginated(
+                SYSTEM_USER_ID,
+                &ConversationFilters {
+                    limit: 20,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(all.items.len(), 2);
+        assert_eq!(all.total, 2);
+
+        // With the filter the child disappears — and the total agrees, so the
+        // sidebar pagination stays correct.
+        let visible = repo
+            .list_paginated(
+                SYSTEM_USER_ID,
+                &ConversationFilters {
+                    limit: 20,
+                    exclude_subagent_children: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(visible.items.len(), 1);
+        assert_eq!(visible.total, 1);
+        assert_eq!(visible.items[0].name, "Parent");
+
+        // The row itself stays in the database — direct access still works.
+        let stored = repo.get(SYSTEM_USER_ID, &child.id).await.unwrap();
+        assert!(stored.is_some());
     }
 
     #[tokio::test]

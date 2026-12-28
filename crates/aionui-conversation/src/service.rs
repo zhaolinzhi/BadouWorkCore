@@ -2095,6 +2095,9 @@ impl ConversationService {
             source: query.source,
             cron_job_id: query.cron_job_id,
             pinned: query.pinned,
+            // Subagent children are driven by their parent agent, not by the
+            // user — they never belong in the conversation list.
+            exclude_subagent_children: true,
         };
 
         let result = self.conversation_repo.list_paginated(user_id, &filters).await?;
