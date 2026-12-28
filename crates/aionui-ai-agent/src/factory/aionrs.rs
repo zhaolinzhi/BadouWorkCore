@@ -7,8 +7,8 @@ use aion_config::config::{McpServerConfig, TransportType};
 use aion_types::message::ImageInputCapability;
 use aionui_api_types::{
     AionrsBuildExtra, ModelImageInputCapability, ModelOpenAiApiMode, ModelSettings, ModelToolWireShape,
-    SUBAGENT_MCP_SERVER_NAME, SessionMcpServer, SessionMcpTransport, SubagentMcpStdioConfig, TEAM_MCP_SERVER_NAME,
-    TeamMcpStdioConfig,
+    SUBAGENT_DELEGATION_INSTRUCTIONS, SUBAGENT_MCP_SERVER_NAME, SessionMcpServer, SessionMcpTransport,
+    SubagentMcpStdioConfig, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
 };
 use aionui_common::ProviderWithModel;
 use aionui_db::IMcpServerRepository;
@@ -47,6 +47,18 @@ pub(super) async fn build(
             Some(existing) => format!("{existing}\n\n{rules}"),
             None => rules,
         });
+    }
+
+    // Tell the agent WHEN to delegate. The three `subagent_*` MCP tools are
+    // connected for this conversation, but a neutral tool description leaves
+    // the model with no reason to prefer them — it just does the work itself.
+    // The guidance only exists when the bridge is actually available, so a
+    // conversation without subagents never mentions them.
+    if append_subagent_delegation_instructions(&mut overrides) {
+        info!(
+            conversation_id = %ctx.conversation_id,
+            "Appended subagent delegation instructions to the aionrs system prompt"
+        );
     }
 
     let mut extra_mcp_servers = resolve_mcp_servers(&overrides);
@@ -761,6 +773,22 @@ fn resolve_mcp_servers(overrides: &AionrsBuildExtra) -> HashMap<String, McpServe
         servers.extend(subagent_mcp_to_config(cfg));
     }
     servers
+}
+
+/// Append the subagent delegation guidance to the system prompt.
+///
+/// Only when the conversation actually has the subagent bridge — a
+/// conversation without it must not mention tools the agent cannot call.
+/// Returns whether the guidance was appended.
+fn append_subagent_delegation_instructions(overrides: &mut AionrsBuildExtra) -> bool {
+    if overrides.subagent_mcp_stdio_config.is_none() {
+        return false;
+    }
+    overrides.system_prompt = Some(match overrides.system_prompt.take() {
+        Some(existing) => format!("{existing}\n\n{SUBAGENT_DELEGATION_INSTRUCTIONS}"),
+        None => SUBAGENT_DELEGATION_INSTRUCTIONS.to_owned(),
+    });
+    true
 }
 
 fn team_mcp_to_config(cfg: &TeamMcpStdioConfig) -> HashMap<String, McpServerConfig> {
@@ -1922,6 +1950,35 @@ mod tests {
         assert_eq!(env.get("SUBAGENT_MCP_PORT"), Some(&"9100".to_owned()));
         assert_eq!(env.get("SUBAGENT_MCP_TOKEN"), Some(&"tok".to_owned()));
         assert_eq!(env.get("SUBAGENT_PARENT_CONVERSATION_ID"), Some(&"conv-1".to_owned()));
+    }
+
+    #[test]
+    fn delegation_instructions_reach_the_system_prompt_only_with_the_bridge() {
+        // Without the bridge the prompt must stay untouched — the agent has no
+        // subagent tools, so mentioning them would be a lie.
+        let mut plain = AionrsBuildExtra {
+            system_prompt: Some("Be concise.".into()),
+            ..Default::default()
+        };
+        assert!(!append_subagent_delegation_instructions(&mut plain));
+        assert_eq!(plain.system_prompt.as_deref(), Some("Be concise."));
+
+        // With the bridge the guidance is appended to the existing prompt.
+        let mut bridged = AionrsBuildExtra {
+            system_prompt: Some("Be concise.".into()),
+            subagent_mcp_stdio_config: Some(SubagentMcpStdioConfig {
+                parent_conversation_id: "conv-1".into(),
+                port: 9100,
+                token: "tok".into(),
+                binary_path: "/bin/backend".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(append_subagent_delegation_instructions(&mut bridged));
+        let prompt = bridged.system_prompt.as_deref().expect("system prompt");
+        assert!(prompt.starts_with("Be concise."));
+        assert!(prompt.contains("subagent_spawn"));
+        assert!(prompt.contains("subagent_wait"));
     }
 
     #[test]

@@ -332,11 +332,24 @@ fn tools_list_response(id: Option<u64>) -> protocol::JsonRpcResponse {
 fn tool_description(name: &str) -> &'static str {
     match name {
         "subagent_spawn" => {
-            "Delegate one self-contained task to a background subagent. Returns immediately with a subagent id; poll with subagent_status or block with subagent_wait."
+            "Delegate one self-contained piece of work to a background subagent and continue immediately. \
+             Use it whenever the request contains two or more independent parts (several files or modules, \
+             research plus implementation, several parallel questions) — delegating them is usually better \
+             than doing everything yourself. \
+             Arguments: `task` (required) is a self-contained brief with the goal, every piece of context or \
+             path the subagent needs and the acceptance criteria (the subagent sees nothing else); \
+             `title` (optional) is a short human-readable summary of at most 40 characters in the user's \
+             language, shown in the user's task list; `name` (optional) is a display name. \
+             The call returns a subagent id right away — call `subagent_wait` to collect the results."
         }
-        "subagent_status" => "List all subagents of this conversation with their current status.",
+        "subagent_status" => {
+            "List this conversation's subagents with their current status. Use it to check on delegated work; \
+             prefer `subagent_wait` when you only want to wait for the results."
+        }
         "subagent_wait" => {
-            "Block until the given subagent (or all subagents when task_id is omitted) reaches a terminal state, then return the roster."
+            "Block until the given subagent (or every subagent when `subagent_id` is omitted) reaches a \
+             terminal state, then return the roster with the results. Call this after spawning instead of \
+             polling or finishing the delegated work yourself."
         }
         _ => "",
     }
@@ -347,8 +360,8 @@ fn tool_input_schema(name: &str) -> serde_json::Value {
         "subagent_spawn" => serde_json::json!({
             "type": "object",
             "properties": {
-                "task": { "type": "string", "description": "Self-contained task description for the subagent." },
-                "title": { "type": "string", "description": "Short title (≤40 chars) summarizing the task; shown in the user's task list. Omit to use the task text." },
+                "task": { "type": "string", "description": "Self-contained brief for the subagent: the goal, every context/path it needs, and the acceptance criteria. It sees nothing else." },
+                "title": { "type": "string", "description": "Short title (≤40 chars, in the user's language) summarizing the task; shown in the user's task list. Omit to use the task text." },
                 "name": { "type": "string", "description": "Optional display name." },
             },
             "required": ["task"],
@@ -489,6 +502,17 @@ mod tests {
         assert_eq!(tools.len(), 3);
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert_eq!(names, ["subagent_spawn", "subagent_status", "subagent_wait"]);
+    }
+
+    #[test]
+    fn spawn_description_tells_the_model_when_to_delegate() {
+        // The description is the only thing the model sees about WHEN to use
+        // the tool — without the guidance it keeps doing the work itself.
+        let description = tool_description("subagent_spawn");
+        assert!(description.contains("independent"), "got: {description}");
+        assert!(description.contains("subagent_wait"), "got: {description}");
+        assert!(description.contains("title"), "got: {description}");
+        assert!(description.contains("self-contained"), "got: {description}");
     }
 
     #[tokio::test]

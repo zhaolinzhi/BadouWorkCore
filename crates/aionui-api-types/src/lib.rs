@@ -184,9 +184,9 @@ pub use skill::{
     WriteAssistantRuleRequest,
 };
 pub use subagent::{
-    SUBAGENT_MCP_SERVER_NAME, SubagentCancelResponse, SubagentEnableResponse, SubagentItem, SubagentListResponse,
-    SubagentMcpRuntimeConfig, SubagentMcpStdioConfig, SubagentSessionBinding, SubagentSpawnedPayload, SubagentStatus,
-    SubagentStatusChangedPayload,
+    SUBAGENT_DELEGATION_INSTRUCTIONS, SUBAGENT_MCP_SERVER_NAME, SubagentCancelResponse, SubagentEnableResponse,
+    SubagentItem, SubagentListResponse, SubagentMcpRuntimeConfig, SubagentMcpStdioConfig, SubagentSessionBinding,
+    SubagentSpawnedPayload, SubagentStatus, SubagentStatusChangedPayload,
 };
 pub use system::{
     ClientPreferencesResponse, FeedbackDiagnosticsContextResponse, FeedbackDiagnosticsPrivacyResponse,

@@ -17,6 +17,28 @@ use serde::{Deserialize, Serialize};
 /// bound via `subagent_tool_names_stay_within_anthropic_64_char_limit`.
 pub const SUBAGENT_MCP_SERVER_NAME: &str = "aionui-subagent";
 
+/// Guidance injected into the agent's own instructions when the conversation
+/// has the subagent bridge available.
+///
+/// Without it the model sees three MCP tools with neutral descriptions and
+/// keeps doing everything itself — the tools were connected, but never called.
+/// Telling the agent WHEN to delegate is what turns them into an actual
+/// capability.
+///
+/// Injected into:
+/// - the aionrs system prompt (`custom_prompt`), and
+/// - the ACP first-message `[Assistant Rules]` block.
+pub const SUBAGENT_DELEGATION_INSTRUCTIONS: &str = "\
+[Subagent delegation]
+This conversation can delegate independent pieces of work to background subagents.
+- Use the `subagent_spawn` MCP tool whenever the request contains two or more independent parts (several files or modules, research plus implementation, several parallel questions). Prefer delegating over doing everything yourself.
+- `subagent_spawn` takes:
+  - `task` (required): a self-contained brief — the goal, every piece of context or path the subagent needs, and the acceptance criteria. The subagent sees nothing else.
+  - `title` (optional): a short human-readable summary of at most 40 characters, in the user's language. It is shown in the user's task list.
+  - `name` (optional): a display name for the subagent.
+- The call returns immediately with a subagent id. Call `subagent_wait` (with no argument it waits for every subagent) to collect the results, then summarize them for the user.
+- Keep single trivial steps yourself; delegate only work that genuinely benefits from parallelism.";
+
 /// Stdio connection config for the subagent session MCP server.
 ///
 /// Persisted in the PARENT conversation's `extra` under
