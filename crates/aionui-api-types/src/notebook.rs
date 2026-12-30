@@ -113,6 +113,65 @@ pub struct RawNoteResponse {
     pub content: String,
 }
 
+/// Query params for `GET /api/notes/search`.
+#[derive(Debug, Default, Deserialize)]
+pub struct SearchNotesQuery {
+    /// The keyword to look for. Matched against title, summary and body.
+    pub q: String,
+    /// Maximum number of hits to return. Defaults to 20, capped at 100.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+/// One search hit — the compact shape a model needs to pick a note.
+///
+/// Deliberately narrower than [`NoteResponse`]: it carries no file path and no
+/// timestamps, so a keyword search never leaks local paths into a model's
+/// context and stays cheap to page through.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteSearchHit {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// Body returned by `GET /api/notes/search`.
+#[derive(Debug, Clone, Serialize)]
+pub struct NotesSearchResponse {
+    pub hits: Vec<NoteSearchHit>,
+}
+
+/// Query params for `GET /api/notes/{id}/content`.
+#[derive(Debug, Default, Deserialize)]
+pub struct NoteContentQuery {
+    /// Character offset to start at. Defaults to 0.
+    #[serde(default)]
+    pub offset: Option<u32>,
+    /// Number of **characters** to return. Defaults to 8000.
+    #[serde(default)]
+    pub length: Option<u32>,
+}
+
+/// Body returned by `GET /api/notes/{id}/content` — one page of the note body.
+///
+/// Offsets and lengths are counted in characters, not bytes, so a page never
+/// cuts a multi-byte character in half.
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteContentPageResponse {
+    pub id: String,
+    pub title: String,
+    /// Character offset this page starts at.
+    pub offset: u32,
+    /// Character length this page was asked for.
+    pub length: u32,
+    /// Total length of the note body in characters.
+    pub total_chars: u32,
+    /// Whether more characters follow this page.
+    pub has_more: bool,
+    pub content: String,
+}
+
 /// Body returned by `POST /api/notes/{id}/star`.
 #[derive(Debug, Clone, Serialize)]
 pub struct StarToggleResponse {

@@ -53,6 +53,14 @@ pub trait INoteRepository: Send + Sync {
     /// that have that tag attached.
     async fn list_filtered(&self, filter: &ListNotesFilter, user_id: &str) -> Result<Vec<NoteRow>, DbError>;
 
+    /// Notes whose title or summary contain `keyword`, ordered by
+    /// `updated_at` DESC and capped at `limit`.
+    ///
+    /// Only the indexed metadata is searched here — the note body lives in a
+    /// Markdown file and is scanned by the service layer, which knows the
+    /// workspace layout.
+    async fn search_by_keyword(&self, keyword: &str, user_id: &str, limit: i64) -> Result<Vec<NoteRow>, DbError>;
+
     /// List notes whose `file_path` matches exactly. Used by sync.
     /// `file_path` is only unique within one account's note set.
     async fn get_by_file_path(&self, file_path: &str, user_id: &str) -> Result<Option<NoteRow>, DbError>;

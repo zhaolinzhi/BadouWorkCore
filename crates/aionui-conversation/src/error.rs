@@ -65,6 +65,14 @@ pub enum ConversationError {
     #[error("Team runtime is required for conversation: {conversation_id}")]
     TeamRuntimeRequired { conversation_id: String, team_id: String },
 
+    /// A subagent-owned conversation is driven by its parent agent's turn, not
+    /// by a direct user send.
+    #[error("Subagent runtime is required for conversation: {conversation_id}")]
+    SubagentRuntimeRequired {
+        conversation_id: String,
+        parent_conversation_id: String,
+    },
+
     #[error("Unprocessable entity: {reason}")]
     Unprocessable { reason: String },
 
@@ -117,6 +125,9 @@ impl ConversationError {
             Self::TeamRuntimeRequired { .. } => {
                 AgentError::conflict("This conversation belongs to a team; use the team runtime session")
             }
+            Self::SubagentRuntimeRequired { .. } => {
+                AgentError::conflict("This conversation is a subagent; it is driven by its parent conversation")
+            }
             Self::Unprocessable { reason } => AgentError::bad_request(reason.clone()),
             Self::Internal { reason } => AgentError::internal(reason.clone()),
             Self::WorkspacePathUnavailable { path } => {
@@ -148,6 +159,7 @@ impl ConversationError {
             Self::ConfigConfirmationTimeout { .. } => "confirmation_timeout",
             Self::ConfigUpdateInProgress { .. } => "config_update_in_progress",
             Self::TeamRuntimeRequired { .. } => "TEAM_RUNTIME_REQUIRED",
+            Self::SubagentRuntimeRequired { .. } => "SUBAGENT_RUNTIME_REQUIRED",
             Self::Unprocessable { .. } => "UNPROCESSABLE_ENTITY",
             Self::Archived { .. } => "CONVERSATION_ARCHIVED",
             Self::WorkspacePathUnavailable { .. } => "WORKSPACE_PATH_UNAVAILABLE",

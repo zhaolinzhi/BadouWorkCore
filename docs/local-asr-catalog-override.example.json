@@ -1,0 +1,34 @@
+{
+  "_说明": [
+    "放在 <data_dir>/asr/catalog.local.json 即可覆盖内置清单里的下载地址。",
+    "url 支持三种：http:// 内网CDN、https:// 外网、file:// 本地磁盘绝对路径。",
+    "只写要改的条目；没提到的条目保持内置值。",
+    "sha256 / size 只有在文件与官方归档**不一致**时才需要改（一般不用动）。"
+  ],
+
+  "models": [
+    {
+      "model_id": "paraformer-zh-small-2024-03-09",
+      "url": "file:///Users/<用户名>/Downloads/asr/sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2"
+    },
+    {
+      "model_id": "punct-ct-transformer-zh-en-int8",
+      "url": "file:///Users/<用户名>/Downloads/asr/sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2"
+    },
+    {
+      "model_id": "sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+      "url": "file:///Users/<用户名>/Downloads/asr/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2"
+    },
+    {
+      "model_id": "paraformer-zh-int8-2025-10-07",
+      "url": "file:///Users/<用户名>/Downloads/asr/sherpa-onnx-paraformer-zh-int8-2025-10-07.tar.bz2"
+    }
+  ],
+
+  "runtimes": [
+    {
+      "runtime_id": "sherpa-onnx",
+      "url": "file:///Users/<用户名>/Downloads/asr/sherpa-onnx-v2.0.4-osx-x64-shared-no-tts.tar.bz2"
+    }
+  ]
+}

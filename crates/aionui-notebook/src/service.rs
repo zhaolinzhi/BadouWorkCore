@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use aionui_api_types::{
-    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse, RawNoteResponse,
-    StarToggleResponse, TagResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
+    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteContentPageResponse, NoteResponse, NoteSearchHit,
+    NotebookResponse, RawNoteResponse, StarToggleResponse, TagResponse, TagsListResponse, UpdateNoteRequest,
+    UpdateNotebookRequest,
 };
 use aionui_common::TimestampMs;
 use aionui_db::{
@@ -16,6 +17,21 @@ use crate::error::NotebookError;
 use crate::file_store::MdFileStore;
 use crate::sync::WorkspaceSync;
 use crate::workspace::{WorkspaceConfig, generate_md_filename};
+
+/// 关键词搜索的默认返回条数。
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+
+/// 关键词搜索的返回条数上限。
+const MAX_SEARCH_LIMIT: usize = 100;
+
+/// 一次搜索最多扫描多少篇笔记正文。
+///
+/// 正文在 Markdown 文件里，只能逐个读；扫描量与笔记数成正比，所以要封顶。
+/// 只扫「最近更新的」这些笔记（按 `updated_at` 倒序），旧笔记命中不到也不算错。
+const MAX_BODY_SCAN_NOTES: usize = 500;
+
+/// 分页读正文的默认页长（字符）。
+const DEFAULT_CONTENT_PAGE_LENGTH: u32 = 8000;
 
 #[derive(Clone)]
 pub struct NotebookService {
@@ -278,6 +294,109 @@ impl NotebookService {
         self.rows_to_responses(rows, user_id).await
     }
 
+    /// 按关键词搜索当前账号的笔记。
+    ///
+    /// 两段命中：
+    /// 1. 标题 / 摘要 —— 直接查 SQLite（`search_by_keyword`）；
+    /// 2. 正文 —— 正文在 Markdown 文件里，只能逐篇读，最多扫
+    ///    [`MAX_BODY_SCAN_NOTES`] 篇（按 `updated_at` 倒序取最近更新的那些）。
+    ///
+    /// 命中项按 `updated_at` 倒序合并去重，最多返回 `limit` 条。
+    /// 关键词为空时返回空列表（不是「全部」）—— 那是另一个语义，别混在一起。
+    pub async fn search_notes(
+        &self,
+        keyword: &str,
+        user_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<NoteSearchHit>, NotebookError> {
+        self.ensure_user_workspace_synced(user_id).await?;
+        let needle = keyword.trim();
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT).clamp(1, MAX_SEARCH_LIMIT);
+
+        let mut rows = self.note_repo.search_by_keyword(needle, user_id, limit as i64).await?;
+        let mut seen: HashSet<String> = rows.iter().map(|row| row.id.clone()).collect();
+
+        // 元数据命中就已经够了时，不必再去扫正文。
+        if rows.len() < limit {
+            let lower_needle = needle.to_lowercase();
+            let candidates = self
+                .note_repo
+                .list_filtered(
+                    &ListNotesFilter {
+                        limit: Some(MAX_BODY_SCAN_NOTES as i64),
+                        ..Default::default()
+                    },
+                    user_id,
+                )
+                .await?;
+            for row in candidates {
+                if seen.contains(&row.id) {
+                    continue;
+                }
+                // 正文读不出来（文件缺失）就跳过这条，不让一次搜索整体失败。
+                let Ok(content) = self.file_store.read(&row.file_path, user_id).await else {
+                    continue;
+                };
+                if content.to_lowercase().contains(&lower_needle) {
+                    seen.insert(row.id.clone());
+                    rows.push(row);
+                }
+            }
+        }
+
+        rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+        rows.truncate(limit);
+        Ok(rows.iter().map(to_note_search_hit).collect())
+    }
+
+    /// 分页读取笔记正文。
+    ///
+    /// `offset` / `length` 都按**字符**计（不是字节），多字节字符不会被切一半。
+    /// 超出正文长度时返回空页且 `has_more = false`。
+    pub async fn get_note_content_page(
+        &self,
+        id: &str,
+        user_id: &str,
+        offset: u32,
+        length: Option<u32>,
+    ) -> Result<NoteContentPageResponse, NotebookError> {
+        let row = self
+            .note_repo
+            .get_by_id(id, user_id)
+            .await?
+            .ok_or_else(|| NotebookError::NoteNotFound(id.to_owned()))?;
+
+        let content = match self.file_store.read(&row.file_path, user_id).await {
+            Ok(content) => content,
+            Err(NotebookError::FileNotFound(p)) => {
+                tracing::warn!(note_id = %row.id, file = %p, "content page auto-repair: deleting orphan row");
+                let _ = self.note_repo.delete(&row.id, user_id).await;
+                String::new()
+            }
+            Err(e) => return Err(e),
+        };
+
+        let total_chars = content.chars().count() as u32;
+        let start = offset.min(total_chars);
+        let requested = length.unwrap_or(DEFAULT_CONTENT_PAGE_LENGTH);
+        let page: String = content.chars().skip(start as usize).take(requested as usize).collect();
+        let page_chars = page.chars().count() as u32;
+        let end = start.saturating_add(page_chars);
+
+        Ok(NoteContentPageResponse {
+            id: row.id,
+            title: row.title,
+            offset: start,
+            length: page_chars,
+            total_chars,
+            has_more: end < total_chars,
+            content: page,
+        })
+    }
+
     /// 按 id 获取笔记元数据（含标签），不读文件正文。
     pub async fn get_note(&self, id: &str, user_id: &str) -> Result<NoteResponse, NotebookError> {
         self.ensure_user_workspace_synced(user_id).await?;
@@ -535,6 +654,15 @@ fn to_notebook_response(row: &NotebookRow) -> NotebookResponse {
         description: row.description.clone(),
         created_at: row.created_at,
         updated_at: row.updated_at,
+    }
+}
+
+/// 将 `NoteRow` 转换为搜索命中项（只保留模型挑笔记需要的三个字段）。
+fn to_note_search_hit(row: &NoteRow) -> NoteSearchHit {
+    NoteSearchHit {
+        id: row.id.clone(),
+        title: row.title.clone(),
+        summary: row.summary.clone(),
     }
 }
 

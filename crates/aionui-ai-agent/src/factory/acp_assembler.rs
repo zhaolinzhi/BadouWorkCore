@@ -1,7 +1,10 @@
 use crate::shared_kernel::PersistedSessionState;
 use agent_client_protocol::schema::v1::{EnvVariable, McpServer, McpServerStdio, NewSessionRequest};
 use aionui_api_types::AgentMetadata;
-use aionui_api_types::{AcpBuildExtra, TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig};
+use aionui_api_types::{
+    AcpBuildExtra, SUBAGENT_DELEGATION_INSTRUCTIONS, SUBAGENT_MCP_SERVER_NAME, SubagentMcpStdioConfig,
+    TEAM_MCP_SERVER_NAME, TeamMcpStdioConfig,
+};
 use aionui_common::CommandSpec;
 use std::path::PathBuf;
 
@@ -71,7 +74,10 @@ pub async fn assemble_acp_params(
     dump_prompts: bool,
 ) -> AcpSessionParams {
     let mcp_servers = resolve_mcp_servers(&config, user_mcp_servers);
-    let preset_context = compose_preset_context(config.preset_context.as_deref());
+    let preset_context = compose_preset_context(
+        config.preset_context.as_deref(),
+        config.subagent_mcp_stdio_config.is_some(),
+    );
 
     AcpSessionParams {
         conversation_id,
@@ -90,7 +96,7 @@ pub async fn assemble_acp_params(
 
 /// Determine which MCP servers to inject into `session/new`.
 ///
-/// Layout: `[team?, ...user_mcp_servers]`. The user's
+/// Layout: `[team?, subagent?, ...user_mcp_servers]`. The user's
 /// own enabled MCP servers are always appended on top so a team
 /// session still gets the operator's tools.
 fn resolve_mcp_servers(config: &AcpBuildExtra, user_mcp_servers: Vec<McpServer>) -> Vec<McpServer> {
@@ -98,16 +104,29 @@ fn resolve_mcp_servers(config: &AcpBuildExtra, user_mcp_servers: Vec<McpServer>)
     if let Some(cfg) = config.team_mcp_stdio_config.as_ref() {
         servers.push(team_mcp_server(cfg));
     }
+    if let Some(cfg) = config.subagent_mcp_stdio_config.as_ref() {
+        servers.push(subagent_mcp_server(cfg));
+    }
     servers.extend(user_mcp_servers);
     servers
 }
 
 /// Compose first-message preset context.
-fn compose_preset_context(base_preset_context: Option<&str>) -> Option<String> {
-    base_preset_context
+///
+/// When the conversation has the subagent bridge, the delegation guidance is
+/// appended so the agent knows the `subagent_*` tools exist and when to reach
+/// for them — the ACP CLI only sees the tools, not our intent.
+fn compose_preset_context(base_preset_context: Option<&str>, subagent_enabled: bool) -> Option<String> {
+    let base = base_preset_context
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+        .map(str::to_owned);
+    match (base, subagent_enabled) {
+        (Some(base), true) => Some(format!("{base}\n\n{SUBAGENT_DELEGATION_INSTRUCTIONS}")),
+        (Some(base), false) => Some(base),
+        (None, true) => Some(SUBAGENT_DELEGATION_INSTRUCTIONS.to_owned()),
+        (None, false) => None,
+    }
 }
 
 fn team_mcp_server(cfg: &TeamMcpStdioConfig) -> McpServer {
@@ -122,6 +141,26 @@ fn team_mcp_server(cfg: &TeamMcpStdioConfig) -> McpServer {
     McpServer::Stdio(stdio)
 }
 
+/// The conversation-level subagent bridge for a parent conversation.
+///
+/// Same shape as the team bridge: a stdio MCP server the agent CLI spawns,
+/// proxying to the backend's per-parent loopback server over the port + token
+/// carried in the environment.
+fn subagent_mcp_server(cfg: &SubagentMcpStdioConfig) -> McpServer {
+    let env = vec![
+        EnvVariable::new(SubagentMcpStdioConfig::ENV_PORT.to_owned(), cfg.port.to_string()),
+        EnvVariable::new(SubagentMcpStdioConfig::ENV_TOKEN.to_owned(), cfg.token.clone()),
+        EnvVariable::new(
+            SubagentMcpStdioConfig::ENV_PARENT_ID.to_owned(),
+            cfg.parent_conversation_id.clone(),
+        ),
+    ];
+    let stdio = McpServerStdio::new(SUBAGENT_MCP_SERVER_NAME, &cfg.binary_path)
+        .args(vec!["mcp-subagent-stdio".to_owned()])
+        .env(env);
+    McpServer::Stdio(stdio)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,12 +168,25 @@ mod tests {
     #[test]
     fn compose_preset_context_returns_trimmed_base_only() {
         assert_eq!(
-            compose_preset_context(Some("  frozen rules  ")),
+            compose_preset_context(Some("  frozen rules  "), false),
             Some("frozen rules".to_owned())
         );
-        let result = compose_preset_context(Some("  "));
+        let result = compose_preset_context(Some("  "), false);
         assert_eq!(result, None);
-        assert_eq!(compose_preset_context(None), None);
+        assert_eq!(compose_preset_context(None, false), None);
+    }
+
+    #[test]
+    fn compose_preset_context_adds_the_subagent_guidance_when_the_bridge_is_there() {
+        // No base context: the guidance alone still reaches the agent.
+        let solo = compose_preset_context(None, true).expect("guidance must be present");
+        assert!(solo.contains("subagent_spawn"));
+        assert!(solo.contains("subagent_wait"));
+
+        // With a base context the guidance is appended, not replacing it.
+        let with_base = compose_preset_context(Some("frozen rules"), true).expect("guidance must be present");
+        assert!(with_base.starts_with("frozen rules"));
+        assert!(with_base.contains("subagent_spawn"));
     }
 
     fn user_stdio(name: &str) -> McpServer {
@@ -275,5 +327,61 @@ mod tests {
         };
         let servers = resolve_mcp_servers(&config, Vec::new());
         assert!(servers.is_empty());
+    }
+
+    fn subagent_cfg() -> SubagentMcpStdioConfig {
+        SubagentMcpStdioConfig {
+            parent_conversation_id: "conv-parent".into(),
+            port: 45678,
+            token: "tok".into(),
+            binary_path: "/bin/backend".into(),
+        }
+    }
+
+    /// The conversation-level subagent bridge reaches `session/new` as a stdio
+    /// MCP server, ahead of the user's own servers.
+    #[test]
+    fn resolve_mcp_servers_injects_subagent_bridge_before_user_servers() {
+        let config = AcpBuildExtra {
+            backend: Some("claude".into()),
+            subagent_mcp_stdio_config: Some(subagent_cfg()),
+            ..Default::default()
+        };
+        let servers = resolve_mcp_servers(&config, vec![user_stdio("mcp-docs")]);
+        assert_eq!(servers.len(), 2);
+        match &servers[0] {
+            McpServer::Stdio(s) => {
+                assert_eq!(s.name, SUBAGENT_MCP_SERVER_NAME);
+                assert_eq!(s.args, vec!["mcp-subagent-stdio".to_owned()]);
+            }
+            _ => panic!("expected stdio"),
+        }
+        match &servers[1] {
+            McpServer::Stdio(s) => assert_eq!(s.name, "mcp-docs"),
+            _ => panic!("expected stdio"),
+        }
+    }
+
+    /// A team session and a subagent session are mutually exclusive in
+    /// practice, but the ordering rule must stay deterministic: team bridge
+    /// first, then subagent bridge, then the user's servers.
+    #[test]
+    fn resolve_mcp_servers_orders_team_then_subagent_then_user_servers() {
+        let config = AcpBuildExtra {
+            backend: Some("claude".into()),
+            team_mcp_stdio_config: Some(team_cfg()),
+            subagent_mcp_stdio_config: Some(subagent_cfg()),
+            ..Default::default()
+        };
+        let servers = resolve_mcp_servers(&config, vec![user_stdio("mcp-docs")]);
+        assert_eq!(servers.len(), 3);
+        let names: Vec<&str> = servers
+            .iter()
+            .map(|server| match server {
+                McpServer::Stdio(s) => s.name.as_str(),
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(names, vec![TEAM_MCP_SERVER_NAME, SUBAGENT_MCP_SERVER_NAME, "mcp-docs"]);
     }
 }

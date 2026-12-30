@@ -334,6 +334,14 @@ pub struct ConversationFilters {
     pub cron_job_id: Option<String>,
     /// Filter by pinned status.
     pub pinned: Option<bool>,
+    /// Hide conversations that are children of a parent conversation
+    /// (subagent conversations).
+    ///
+    /// A subagent conversation is an implementation detail of its parent's
+    /// turn — it is driven by the parent agent, not by the user — so it must
+    /// not show up in a user-facing conversation list. The rows stay in the
+    /// database: direct access by id and forking still work.
+    pub exclude_subagent_children: bool,
 }
 
 impl ConversationFilters {

@@ -14,6 +14,7 @@ pub mod routes;
 pub mod service;
 pub mod state;
 pub mod stt;
+pub mod transcript;
 pub mod workspace;
 
 pub use chunk_store::ChunkStore;

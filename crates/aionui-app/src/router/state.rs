@@ -29,6 +29,10 @@ use aionui_extension::{
     resolve_scan_paths_for_data_dir, resolve_state_file_path,
 };
 use aionui_file::{FileRouterState, FileService, SnapshotService};
+use aionui_local_asr::{
+    Catalog as LocalAsrCatalog, Installer as LocalAsrInstaller, LocalAsrRouterState, LocalAsrService,
+    Paths as LocalAsrPaths,
+};
 use aionui_mcp::{
     AionrsAdapter, AionuiAdapter, ClaudeAdapter, CodeBuddyAdapter, CodexAdapter, GeminiAdapter, McpAgentAdapter,
     McpConfigService, McpConnectionTestService, McpRouterState, McpSyncService, OpencodeAdapter, QwenAdapter,
@@ -143,12 +147,14 @@ pub struct ModuleStates {
     pub skill: SkillRouterState,
     pub channel: ChannelRouterState,
     pub team: TeamRouterState,
+    pub subagent: aionui_subagent::SubagentRouterState,
     pub cron: CronRouterState,
     pub office: OfficeRouterState,
     pub shell: ShellRouterState,
     pub assistant: AssistantRouterState,
     pub notebook: NotebookRouterState,
     pub meeting_recording: MeetingRecordingRouterState,
+    pub local_asr: LocalAsrRouterState,
 }
 
 fn default_allowed_roots(work_dir: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
@@ -332,6 +338,9 @@ pub async fn build_module_states(
                 assistant.service.clone(),
             )
         }),
+        subagent: build_module_state_phase(&boot, "subagent", || {
+            build_subagent_state(services, backend_binary_path.clone())
+        }),
         cron,
         office: build_module_state_phase(&boot, "office", || build_office_state(services)),
         shell: build_module_state_phase(&boot, "shell", || build_shell_state(services)),
@@ -340,6 +349,7 @@ pub async fn build_module_states(
         meeting_recording: build_module_state_phase(&boot, "meeting_recording", || {
             build_meeting_recording_state(services)
         }),
+        local_asr: build_module_state_phase(&boot, "local_asr", || build_local_asr_state(services)),
     };
     tracing::info!(
         elapsed_ms = boot.elapsed().as_millis(),
@@ -350,6 +360,15 @@ pub async fn build_module_states(
         .service
         .recover_stale_runtime_state_on_startup()
         .await;
+
+    // 启动回填：给「已转写完成但成品文本为空」的存量录音补上分片合并全文。
+    // 幂等且只动需要的行 —— 失败不阻断启动。
+    if let Err(error) = states.meeting_recording.service.backfill_legacy_transcripts().await {
+        tracing::warn!(
+            error = %error,
+            "startup: meeting recording legacy transcript backfill failed"
+        );
+    }
 
     Ok((states, channel_components))
 }
@@ -782,6 +801,38 @@ pub fn build_team_state(
     }
 }
 
+/// Build the default `SubagentRouterState` from application services.
+///
+/// The subagent domain reuses the app's conversation service (same instance
+/// the conversation routes use) so a child conversation created for a subagent
+/// is an ordinary conversation row.
+pub fn build_subagent_state(
+    services: &AppServices,
+    backend_binary_path: Arc<std::path::PathBuf>,
+) -> aionui_subagent::SubagentRouterState {
+    let pool = services.database.pool().clone();
+    let conv_repo: Arc<dyn IConversationRepository> = Arc::new(SqliteConversationRepository::new(pool.clone()));
+    let adapters = Arc::new(
+        crate::router::subagent_conversation_adapters::SubagentConversationAdapters::new(
+            services.conversation_service.clone(),
+            conv_repo,
+            services.worker_task_manager.clone(),
+        ),
+    );
+    let conversation_port: Arc<dyn aionui_subagent::SubagentConversationPort> = adapters;
+    let service = Arc::new(aionui_subagent::SubagentService::new(
+        services.conversation_service.clone(),
+        conversation_port,
+        aionui_subagent::SubagentEventEmitter::new(services.event_bus.clone()),
+        backend_binary_path.to_string_lossy().into_owned(),
+    ));
+    // Cascade: deleting a parent conversation must tear down its subagent
+    // slots and kill any running child runtime (same hook chain as cron and
+    // the worker task manager).
+    services.conversation_service.with_delete_hook(service.clone());
+    aionui_subagent::SubagentRouterState { service }
+}
+
 /// Build the default `CronRouterState` from application services.
 pub fn build_cron_state(services: &AppServices) -> CronRouterState {
     let pool = services.database.pool().clone();
@@ -945,18 +996,50 @@ pub fn build_meeting_recording_state(services: &AppServices) -> MeetingRecording
     let pool = services.database.pool().clone();
     let repo: Arc<dyn aionui_db::IMeetingRecordingRepository> =
         Arc::new(aionui_db::SqliteMeetingRecordingRepository::new(pool.clone()));
-    let client_pref_service = ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool)));
-    let service = Arc::new(MeetingRecordingService::new(
-        repo,
-        (*chunk_store).clone(),
-        (*workspace).clone(),
-        client_pref_service,
+    let client_pref_service = ClientPrefService::new(Arc::new(SqliteClientPreferenceRepository::new(pool.clone())));
+    // 本地转写安装器：运行时与模型落在 data_dir/asr 下。
+    let asr_paths = Arc::new(
+        LocalAsrPaths::resolve(&services.data_dir.join("asr"))
+            .expect("local asr workspace must initialize under data_dir"),
+    );
+    let asr_installer = Arc::new(LocalAsrInstaller::new(
+        LocalAsrCatalog::from_bundled(),
+        asr_paths,
+        aionui_local_asr::download::Downloader::build_client(),
     ));
+    let service = Arc::new(
+        MeetingRecordingService::new(repo, (*chunk_store).clone(), (*workspace).clone(), client_pref_service)
+            .with_local_installer(asr_installer)
+            .with_polish_deps(
+                Arc::new(aionui_db::SqliteProviderRepository::new(pool.clone())),
+                derive_encryption_key(&services.jwt_secret_raw),
+            )
+            // 整理候选排序用「用户最近在用的模型」——会话仓储给出
+            // provider_id + model，和聊天走的是同一套选择。
+            .with_conversation_repo(Arc::new(aionui_db::SqliteConversationRepository::new(pool.clone()))),
+    );
     MeetingRecordingRouterState {
         service,
         workspace,
         chunk_store,
     }
+}
+
+/// 构建本地转写模块的 router state。
+///
+/// 运行时与模型落在 `<data_dir>/asr/` 下；清单来自内置资源。
+pub fn build_local_asr_state(services: &AppServices) -> LocalAsrRouterState {
+    let root = services.data_dir.join("asr");
+    let paths = Arc::new(LocalAsrPaths::resolve(&root).expect("local asr workspace must initialize under data_dir"));
+    // 清单支持本地覆盖：`<data_dir>/asr/catalog.local.json` 存在时用它改写下载地址。
+    let catalog = LocalAsrCatalog::load_with_override(&paths.root);
+    let installer = Arc::new(LocalAsrInstaller::new(
+        catalog.clone(),
+        paths,
+        aionui_local_asr::download::Downloader::build_client(),
+    ));
+    let service = Arc::new(LocalAsrService::new(catalog, installer));
+    LocalAsrRouterState { service }
 }
 
 /// Helper to break the circular reference between CronScheduler and CronService.

@@ -23,8 +23,9 @@ use aionui_api_types::{
     CreateConversationRequest, EnsureConversationRuntimeResponse, ForkCapabilityView, ForkConversationRequest,
     ListConversationsQuery, ListMessagesQuery, MessageListResponse, MessageResponse, MessageSearchResponse,
     PromptCapabilityView, SearchMessagesQuery, SendMessageRequest, SendMessageResponse, SessionMcpServer,
-    SessionMcpTransport, TeamSessionBinding, UpdateConversationArtifactRequest, UpdateConversationRequest,
-    WebSocketMessage, assistant_avatar_response_value, assistant_avatar_response_value_with_version,
+    SessionMcpTransport, SubagentSessionBinding, TeamSessionBinding, UpdateConversationArtifactRequest,
+    UpdateConversationRequest, WebSocketMessage, assistant_avatar_response_value,
+    assistant_avatar_response_value_with_version,
 };
 use aionui_common::{
     AgentKillReason, AgentType, ConversationSource, ConversationStatus, ErrorChain, MessageType, OnConversationDelete,
@@ -54,6 +55,7 @@ use crate::convert::{
 };
 use crate::error::ConversationError;
 use crate::session_context::{AionrsRuntimePermissionSeed, SessionContextBuilder};
+use crate::skill_injection::prepend_skill_injection;
 use crate::skill_resolver::SkillResolver;
 use crate::skill_snapshot::{backfill_skills_if_missing, compute_initial_skills};
 use crate::turn_orchestrator::{ConversationTurnOrchestrator, ConversationTurnStatus, TurnStartInput};
@@ -2094,6 +2096,9 @@ impl ConversationService {
             source: query.source,
             cron_job_id: query.cron_job_id,
             pinned: query.pinned,
+            // Subagent children are driven by their parent agent, not by the
+            // user — they never belong in the conversation list.
+            exclude_subagent_children: true,
         };
 
         let result = self.conversation_repo.list_paginated(user_id, &filters).await?;
@@ -2642,6 +2647,16 @@ impl ConversationService {
         let mut extra: serde_json::Value = serde_json::from_str(&parent.extra)
             .map_err(|e| ConversationError::internal(format!("Invalid parent extra JSON: {e}")))?;
         if let Some(obj) = extra.as_object_mut() {
+            // Forking a subagent conversation yields an ORDINARY conversation:
+            // the user continues it themselves. Drop the subagent ownership
+            // marker (and its runtime seeds) so the fork is not rejected by
+            // the subagent gateway.
+            if obj.remove("parentConversationId").is_some() {
+                obj.remove("subagent_mcp_stdio_config");
+                obj.remove("session_mode");
+                obj.remove("backend");
+                obj.remove("current_model_id");
+            }
             obj.insert(
                 "fork".to_owned(),
                 serde_json::to_value(aionui_api_types::ForkSpec {
@@ -3343,6 +3358,20 @@ impl ConversationService {
             });
         }
 
+        if let Some(parent_conversation_id) = subagent_parent_id_from_extra(&row.extra) {
+            info!(
+                conversation_id = %conversation_id,
+                parent_conversation_id = %parent_conversation_id,
+                outcome = "rejected",
+                error_code = "FORBIDDEN",
+                "Ordinary send rejected for subagent-owned conversation"
+            );
+            return Err(ConversationError::SubagentRuntimeRequired {
+                conversation_id: conversation_id.to_owned(),
+                parent_conversation_id,
+            });
+        }
+
         reject_deprecated_runtime_row(&row)?;
 
         // Resolve file attachments at the send boundary before any persist/claim
@@ -3433,11 +3462,17 @@ impl ConversationService {
         self.ensure_workspace_skill_links(&row, &build_opts).await;
         let stored_workspace = build_opts.context.workspace.stored_path.clone();
 
+        // The persisted user message keeps the text the user typed; only the
+        // copy handed to the agent carries the requested skills.
+        let agent_content = self
+            .agent_content_with_skills(user_id, &resolved.content, &req.inject_skills)
+            .await;
+
         let user_msg_id_ret = user_msg_id.clone();
         ConversationTurnOrchestrator::new(self.clone(), Arc::clone(task_manager)).spawn_user_turn(TurnStartInput {
             user_id: user_id.to_owned(),
             conversation: row,
-            content: resolved.content,
+            content: agent_content,
             files: resolved.files,
             inject_skills: req.inject_skills,
             required_runtime_mode: None,
@@ -3555,11 +3590,16 @@ impl ConversationService {
         self.ensure_workspace_skill_links(&row, &build_opts).await;
         let stored_workspace = build_opts.context.workspace.stored_path.clone();
         let conversation_id = request.conversation_id.clone();
+        // The turn's own message stays as the caller wrote it; only the copy
+        // handed to the agent carries the requested skills.
+        let agent_content = self
+            .agent_content_with_skills(&request.user_id, &request.content, &request.inject_skills)
+            .await;
         let result = ConversationTurnOrchestrator::new(self.clone(), self.task_manager.clone())
             .run_user_turn(TurnStartInput {
                 user_id: request.user_id,
                 conversation: row,
-                content: request.content,
+                content: agent_content,
                 files: request.files,
                 inject_skills: request.inject_skills,
                 required_runtime_mode: request.required_runtime_mode,
@@ -3872,6 +3912,17 @@ impl ConversationService {
             return Err(ConversationError::TeamRuntimeRequired {
                 conversation_id: conversation_id.to_owned(),
                 team_id,
+            });
+        }
+
+        if let Some(parent_conversation_id) = subagent_parent_id_from_extra(&row.extra) {
+            info!(
+                conversation_id,
+                parent_conversation_id, "Rejected standalone runtime ensure for subagent-owned conversation"
+            );
+            return Err(ConversationError::SubagentRuntimeRequired {
+                conversation_id: conversation_id.to_owned(),
+                parent_conversation_id,
             });
         }
 
@@ -4258,6 +4309,31 @@ impl ConversationService {
         Arc::clone(&self.skill_resolver)
     }
 
+    /// Build the agent-facing message content for a turn that requests extra
+    /// skills via `inject_skills`.
+    ///
+    /// A conversation's `extra.skills` snapshot is frozen at creation time, so
+    /// a skill imported afterwards is invisible to the session's skill index.
+    /// Resolving the requested skills here injects their instructions straight
+    /// into the turn, which is what makes a freshly imported skill usable
+    /// without re-creating the conversation.
+    ///
+    /// Unresolvable skills are skipped: a missing skill must not fail the
+    /// message the user actually typed.
+    async fn agent_content_with_skills(&self, user_id: &str, content: &str, skill_names: &[String]) -> String {
+        if skill_names.is_empty() {
+            return content.to_owned();
+        }
+        let loaded = self
+            .skill_resolver
+            .load_skill_bodies_for_user(user_id, skill_names)
+            .await;
+        if loaded.is_empty() {
+            return content.to_owned();
+        }
+        prepend_skill_injection(content, &loaded)
+    }
+
     /// Backfill `extra.skills` if the row predates the snapshot model.
     /// Persists the mutation asynchronously; failures are logged and
     /// swallowed so a read path never 500s because of a backfill write
@@ -4362,6 +4438,16 @@ fn strip_request_fork_spec(extra: &mut serde_json::Value) {
 
 fn team_id_from_extra(extra: &str) -> Option<String> {
     TeamSessionBinding::team_id_marker_from_extra_str(extra)
+}
+
+/// Parent conversation id when this conversation is a subagent child.
+///
+/// A subagent conversation is driven by its parent agent's turn — the
+/// conversation APIs that would let a user (or a second agent) drive it
+/// directly are rejected. Forking is allowed and strips the marker, so the
+/// fork becomes an ordinary conversation.
+fn subagent_parent_id_from_extra(extra: &str) -> Option<String> {
+    SubagentSessionBinding::parent_marker_from_extra_str(extra)
 }
 
 fn normalize_workspace_path(workspace: &str) -> Result<String, ConversationError> {

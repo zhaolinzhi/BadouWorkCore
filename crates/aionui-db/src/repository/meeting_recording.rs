@@ -27,6 +27,14 @@ pub trait IMeetingRecordingRepository: Send + Sync {
     /// another user are invisible.
     async fn list_chunks(&self, recording_id: &str, user_id: &str) -> Result<Vec<RecordingChunkRow>, DbError>;
 
+    /// Maintenance query backing the one-shot startup backfill: recordings
+    /// whose finished text (`polished_text`) is still missing but which already
+    /// have at least one non-empty transcribed chunk. Deliberately NOT scoped
+    /// by `user_id` — the repair runs once per process across all accounts,
+    /// and the per-row writes it feeds stay user-scoped. Returns at most
+    /// `limit` rows, oldest first.
+    async fn list_rows_missing_text(&self, limit: u32) -> Result<Vec<MeetingRecordingRow>, DbError>;
+
     /// Mark a chunk as transcribed. Touches `updated_at`.
     /// Returns `DbError::NotFound` if absent or owned by another user.
     async fn update_chunk_transcribed(
@@ -40,6 +48,20 @@ pub trait IMeetingRecordingRepository: Send + Sync {
     /// Mark a chunk as failed with the given error message. Touches `updated_at`.
     /// Returns `DbError::NotFound` if absent or owned by another user.
     async fn update_chunk_failed(&self, chunk_id: &str, user_id: &str, error: &str) -> Result<(), DbError>;
+
+    /// Update a recording's text-production state (`polished_text`,
+    /// `polish_status`, `polish_error`). The column contract lives in
+    /// `aionui-meeting-recording`'s `transcript` module; this method writes
+    /// exactly what it is given. Returns `DbError::NotFound` when absent or
+    /// owned by another user.
+    async fn update_recording_polish(
+        &self,
+        id: &str,
+        user_id: &str,
+        polished_text: Option<&str>,
+        polish_status: &str,
+        polish_error: Option<&str>,
+    ) -> Result<(), DbError>;
 
     /// Delete a recording and all of its chunks.
     /// Returns `DbError::NotFound` if absent or owned by another user.

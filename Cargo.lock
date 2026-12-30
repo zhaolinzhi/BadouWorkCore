@@ -411,6 +411,7 @@ dependencies = [
  "aionui-db",
  "aionui-extension",
  "aionui-file",
+ "aionui-local-asr",
  "aionui-mcp",
  "aionui-meeting-recording",
  "aionui-notebook",
@@ -421,6 +422,7 @@ dependencies = [
  "aionui-runtime",
  "aionui-session",
  "aionui-shell",
+ "aionui-subagent",
  "aionui-system",
  "aionui-team",
  "aionui-team-prompts",
@@ -711,6 +713,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aionui-local-asr"
+version = "0.1.64"
+dependencies = [
+ "aionui-api-types",
+ "aionui-common",
+ "aionui-db",
+ "aionui-system",
+ "async-trait",
+ "axum",
+ "bzip2 0.4.4",
+ "hex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "tower",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
 name = "aionui-mcp"
 version = "0.1.64"
 dependencies = [
@@ -746,6 +773,7 @@ dependencies = [
  "aionui-auth",
  "aionui-common",
  "aionui-db",
+ "aionui-local-asr",
  "aionui-shell",
  "aionui-system",
  "async-trait",
@@ -762,6 +790,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -954,6 +983,26 @@ dependencies = [
  "tracing",
  "which 7.0.3",
  "wiremock",
+]
+
+[[package]]
+name = "aionui-subagent"
+version = "0.1.64"
+dependencies = [
+ "aionui-ai-agent",
+ "aionui-api-types",
+ "aionui-common",
+ "aionui-conversation",
+ "aionui-db",
+ "aionui-realtime",
+ "async-trait",
+ "axum",
+ "dashmap",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1863,6 +1912,16 @@ checksum = "7dafe3a8757b027e2be6e4e5601ed563c55989fcf1546e933c66c8eb3a058d35"
 dependencies = [
  "bytes",
  "either",
+]
+
+[[package]]
+name = "bzip2"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bdb116a6ef3f6c3698828873ad02c3014b3c85cadb88496095628e3ef1e347f8"
+dependencies = [
+ "bzip2-sys",
+ "libc",
 ]
 
 [[package]]
@@ -7280,7 +7339,7 @@ checksum = "fabe6324e908f85a1c52063ce7aa26b68dcb7eb6dbc83a2d148403c9bc3eba50"
 dependencies = [
  "aes",
  "arbitrary",
- "bzip2",
+ "bzip2 0.5.2",
  "constant_time_eq",
  "crc32fast",
  "crossbeam-utils",

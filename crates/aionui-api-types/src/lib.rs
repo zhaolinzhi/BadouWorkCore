@@ -20,6 +20,7 @@ mod custom_agent;
 mod extension;
 mod file;
 mod lifecycle;
+mod local_asr;
 mod mcp;
 mod meeting_recording;
 mod notebook;
@@ -31,6 +32,7 @@ mod response;
 mod runtime;
 mod shell;
 mod skill;
+mod subagent;
 mod system;
 mod team;
 mod team_mcp;
@@ -123,6 +125,10 @@ pub use file::{
     SnapshotWorkspaceRequest, StreamQuery, WorkspaceFlatFileResponse, WriteContentRequest, WriteFileRequest,
 };
 pub use lifecycle::{GitHubReleaseAsset, SystemInfoResponse, UpdateCheckRequest, UpdateCheckResult, UpdateReleaseInfo};
+pub use local_asr::{
+    LocalAsrCatalogResponse, LocalAsrDownloadProgress, LocalAsrInstallResponse, LocalAsrModel, LocalAsrModelTier,
+    LocalAsrRuntime, LocalAsrRuntimeInstallResponse,
+};
 pub use mcp::{
     BatchImportMcpServersRequest, CreateMcpServerRequest, DetectedMcpServerEntry, DetectedMcpServerResponse,
     ImportMcpServerRequest, McpAuthMethod, McpConnectionTestErrorCode, McpConnectionTestResult, McpServerResponse,
@@ -134,8 +140,9 @@ pub use meeting_recording::{
     TranscribeRecordingResponse,
 };
 pub use notebook::{
-    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteResponse, NotebookResponse, RawNoteResponse,
-    StarToggleResponse, TagResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
+    CreateNoteRequest, CreateNotebookRequest, ListNotesQuery, NoteContentPageResponse, NoteContentQuery, NoteResponse,
+    NoteSearchHit, NotebookResponse, NotesSearchResponse, RawNoteResponse, SearchNotesQuery, StarToggleResponse,
+    TagResponse, TagsListResponse, UpdateNoteRequest, UpdateNotebookRequest,
 };
 pub use office::{
     CellCoord, CellRange, ConversionResultDto, ConversionTarget, DocumentConversionRequest, DocumentConversionResponse,
@@ -175,6 +182,11 @@ pub use skill::{
     ScanForSkillsRequest, ScanForSkillsResponse, ScannedSkillResponse, SkillImportLimitsResponse,
     SkillImportRecordResponse, SkillListItemResponse, SkillPathsResponse, SkillSourceResponse,
     WriteAssistantRuleRequest,
+};
+pub use subagent::{
+    SUBAGENT_DELEGATION_INSTRUCTIONS, SUBAGENT_MCP_SERVER_NAME, SubagentCancelResponse, SubagentEnableResponse,
+    SubagentItem, SubagentListResponse, SubagentMcpRuntimeConfig, SubagentMcpStdioConfig, SubagentSessionBinding,
+    SubagentSpawnedPayload, SubagentStatus, SubagentStatusChangedPayload,
 };
 pub use system::{
     ClientPreferencesResponse, FeedbackDiagnosticsContextResponse, FeedbackDiagnosticsPrivacyResponse,

@@ -48,6 +48,7 @@ async fn fixture_params(
         thought_level: None,
         cron_job_id: None,
         team_mcp_stdio_config: None,
+        subagent_mcp_stdio_config: None,
         mcp_server_ids: None,
         session_mcp_servers: vec![],
         user_id: None,

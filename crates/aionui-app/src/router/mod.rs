@@ -9,6 +9,7 @@ mod routes;
 mod runtime_team_tools;
 mod scm_monitor;
 mod state;
+mod subagent_conversation_adapters;
 mod system_file_opener;
 mod team_conversation_adapters;
 mod trace;

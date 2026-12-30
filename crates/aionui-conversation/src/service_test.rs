@@ -1188,6 +1188,51 @@ impl IAcpSessionRepository for StubAcpSessionRepo {
     }
 }
 
+/// Resolver that serves the named skills from `dir`, where each skill lives in
+/// `<dir>/<name>/SKILL.md`. Exercises the real resolve → read → body path.
+struct TempSkillResolver {
+    dir: PathBuf,
+    names: Vec<String>,
+}
+
+#[async_trait::async_trait]
+impl SkillResolver for TempSkillResolver {
+    async fn auto_inject_names(&self) -> Vec<String> {
+        self.names.clone()
+    }
+
+    async fn resolve_skills(&self, names: &[String]) -> Vec<ResolvedAgentSkill> {
+        names
+            .iter()
+            .filter(|name| self.names.contains(name))
+            .map(|name| ResolvedAgentSkill {
+                name: name.clone(),
+                source_path: self.dir.join(name),
+            })
+            .collect()
+    }
+
+    async fn link_workspace_skills(
+        &self,
+        _workspace: &Path,
+        _rel_dirs: &[&str],
+        _skills: &[ResolvedAgentSkill],
+    ) -> usize {
+        0
+    }
+}
+
+/// Writes `<dir>/<name>/SKILL.md` and returns the skill directory.
+fn write_skill_md(dir: &Path, name: &str, body: &str) {
+    let skill_dir = dir.join(name);
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: test skill\n---\n{body}"),
+    )
+    .unwrap();
+}
+
 fn make_service() -> (
     ConversationService,
     Arc<MockBroadcaster>,
@@ -3032,6 +3077,9 @@ struct MockAgent {
     allow_direct_confirm: bool,
     /// Optional workspace override; falls back to "/tmp/test" when `None`.
     workspace_override: Option<String>,
+    /// Content of every message handed to the agent, in order. Lets a test
+    /// assert what the agent actually received.
+    sent_contents: Arc<Mutex<Vec<String>>>,
 }
 
 impl MockAgent {
@@ -3070,6 +3118,7 @@ impl MockAgent {
             approval_memory: Mutex::new(std::collections::HashMap::new()),
             allow_direct_confirm: false,
             workspace_override: None,
+            sent_contents: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -3089,6 +3138,7 @@ impl MockAgent {
             approval_memory: Mutex::new(std::collections::HashMap::new()),
             allow_direct_confirm: false,
             workspace_override: None,
+            sent_contents: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -3108,7 +3158,13 @@ impl MockAgent {
             approval_memory: Mutex::new(std::collections::HashMap::new()),
             allow_direct_confirm: true,
             workspace_override: None,
+            sent_contents: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// Content of every message handed to the agent, in order.
+    fn sent_contents(&self) -> Vec<String> {
+        self.sent_contents.lock().unwrap().clone()
     }
 
     fn with_config_options(self, options: Vec<AcpConfigOptionDto>) -> Self {
@@ -3152,7 +3208,8 @@ impl IAgentTask for MockAgent {
     fn subscribe(&self) -> broadcast::Receiver<AgentStreamEvent> {
         self.event_tx.subscribe()
     }
-    async fn send_message(&self, _data: SendMessageData) -> Result<(), AgentSendError> {
+    async fn send_message(&self, data: SendMessageData) -> Result<(), AgentSendError> {
+        self.sent_contents.lock().unwrap().push(data.content);
         // Emit finish event so the relay task completes
         let _ = self.event_tx.send(AgentStreamEvent::Finish(
             aionui_ai_agent::protocol::events::FinishEventData::default(),
@@ -3941,6 +3998,126 @@ async fn send_message_returns_accepted() {
     assert_eq!(response.msg_id.len(), 8, "msg_id should be an 8-char short hex ID");
     assert!(response.turn_id.starts_with("turn_"), "turn_id must use turn_ prefix");
     assert_ne!(response.msg_id, response.turn_id, "turn_id must not reuse msg_id");
+}
+
+#[tokio::test]
+async fn send_message_injects_requested_skill_into_the_agent_input() {
+    let skills_dir = tempfile::TempDir::new().unwrap();
+    write_skill_md(skills_dir.path(), "browser-skill", "Drive the browser.");
+    let resolver = Arc::new(TempSkillResolver {
+        dir: skills_dir.path().to_path_buf(),
+        names: vec!["browser-skill".to_owned()],
+    });
+    let (svc, _broadcaster, repo, _default_task_mgr) = make_service_with_resolver(resolver);
+    let conv = svc.create("user_1", make_create_req()).await.unwrap();
+    let agent = Arc::new(MockAgent::new(&conv.id));
+    let task_mgr: Arc<dyn IWorkerTaskManager> =
+        Arc::new(RebuildingScriptedTaskManager::new(vec![AgentInstance::Mock(
+            agent.clone(),
+        )]));
+
+    svc.send_message(
+        "user_1",
+        &conv.id,
+        SendMessageRequest {
+            content: "/browser-skill open the page".into(),
+            hidden: false,
+            files: vec![],
+            inject_skills: vec!["browser-skill".to_owned()],
+        },
+        &task_mgr,
+    )
+    .await
+    .unwrap();
+    wait_for_turn_released(&svc, &conv.id).await;
+
+    let sent = agent.sent_contents();
+    assert_eq!(sent.len(), 1, "the agent should receive exactly one message");
+    assert!(
+        sent[0].contains("[Skill: browser-skill]"),
+        "the skill body should be injected into the agent input: {}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("Drive the browser."),
+        "the skill body should reach the agent: {}",
+        sent[0]
+    );
+    assert!(
+        sent[0].contains("/browser-skill open the page"),
+        "the user text should be kept: {}",
+        sent[0]
+    );
+
+    // The stored user message keeps exactly what the user typed.
+    let messages = repo
+        .list_messages_page(
+            "user_1",
+            &conv.id,
+            &MessagePageParams {
+                limit: 20,
+                direction: MessagePageDirection::InitialLatest,
+            },
+        )
+        .await
+        .unwrap()
+        .items;
+    let user_message = messages
+        .iter()
+        .find(|row| row.position.as_deref() == Some("right"))
+        .expect("the user message should be persisted");
+    let content: serde_json::Value = serde_json::from_str(&user_message.content).unwrap();
+    assert_eq!(content["content"], "/browser-skill open the page");
+}
+
+#[tokio::test]
+async fn send_message_keeps_the_agent_input_clean_when_the_requested_skill_is_unknown() {
+    let (svc, _broadcaster, _repo, _default_task_mgr) = make_service();
+    let conv = svc.create("user_1", make_create_req()).await.unwrap();
+    let agent = Arc::new(MockAgent::new(&conv.id));
+    let task_mgr: Arc<dyn IWorkerTaskManager> =
+        Arc::new(RebuildingScriptedTaskManager::new(vec![AgentInstance::Mock(
+            agent.clone(),
+        )]));
+
+    svc.send_message(
+        "user_1",
+        &conv.id,
+        SendMessageRequest {
+            content: "hello".into(),
+            hidden: false,
+            files: vec![],
+            inject_skills: vec!["not-a-skill".to_owned()],
+        },
+        &task_mgr,
+    )
+    .await
+    .unwrap();
+    wait_for_turn_released(&svc, &conv.id).await;
+
+    let sent = agent.sent_contents();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0], "hello");
+}
+
+#[tokio::test]
+async fn send_message_without_requested_skills_leaves_the_agent_input_untouched() {
+    let (svc, _broadcaster, _repo, _default_task_mgr) = make_service();
+    let conv = svc.create("user_1", make_create_req()).await.unwrap();
+    let agent = Arc::new(MockAgent::new(&conv.id));
+    let task_mgr: Arc<dyn IWorkerTaskManager> =
+        Arc::new(RebuildingScriptedTaskManager::new(vec![AgentInstance::Mock(
+            agent.clone(),
+        )]));
+
+    svc.send_message("user_1", &conv.id, make_send_req(), &task_mgr)
+        .await
+        .unwrap();
+    wait_for_turn_released(&svc, &conv.id).await;
+
+    let sent = agent.sent_contents();
+    assert_eq!(sent.len(), 1);
+    assert!(!sent[0].contains("[Skill:"), "no skill block expected: {}", sent[0]);
 }
 
 #[tokio::test]

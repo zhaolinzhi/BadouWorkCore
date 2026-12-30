@@ -1552,6 +1552,13 @@ pub async fn build_antigravity_instance(
         coordination.append(&mut mcp_servers);
         mcp_servers = coordination;
     }
+    if let Some(cfg) = config.subagent_mcp_stdio_config.as_ref() {
+        // Subagent bridge sits right after the team bridge (if any) and before
+        // the user's own servers — same ordering rule as the ACP path.
+        let mut coordination = vec![subagent_mcp_server_spec(cfg)];
+        coordination.append(&mut mcp_servers);
+        mcp_servers = coordination;
+    }
 
     let init = SessionInit {
         mcp_servers,
@@ -1665,6 +1672,13 @@ pub async fn build_session_instance(
         // Team-MCP is PREPENDED before the user's servers (clean-slate + legacy
         // acp_assembler ordering).
         let mut coordination = vec![team_mcp_server_spec(cfg)];
+        coordination.append(&mut mcp_servers);
+        mcp_servers = coordination;
+    }
+    if let Some(cfg) = config.subagent_mcp_stdio_config.as_ref() {
+        // Subagent bridge follows the team bridge (if any), before the user's
+        // own servers — same ordering rule as the ACP path.
+        let mut coordination = vec![subagent_mcp_server_spec(cfg)];
         coordination.append(&mut mcp_servers);
         mcp_servers = coordination;
     }
@@ -2049,6 +2063,24 @@ fn team_mcp_server_spec(cfg: &aionui_api_types::TeamMcpStdioConfig) -> aionui_se
                 (C::ENV_PORT.to_owned(), cfg.port.to_string()),
                 (C::ENV_TOKEN.to_owned(), cfg.token.clone()),
                 (C::ENV_SLOT_ID.to_owned(), cfg.slot_id.clone()),
+            ],
+        },
+    }
+}
+
+/// The conversation-level subagent MCP server as a neutral stdio spec
+/// (mirrors `team_mcp_server_spec` for the parent conversation's bridge).
+fn subagent_mcp_server_spec(cfg: &aionui_api_types::SubagentMcpStdioConfig) -> aionui_session::McpServerSpec {
+    use aionui_api_types::SubagentMcpStdioConfig as C;
+    aionui_session::McpServerSpec {
+        name: aionui_api_types::SUBAGENT_MCP_SERVER_NAME.to_owned(),
+        transport: aionui_session::McpTransport::Stdio {
+            command: cfg.binary_path.clone(),
+            args: vec!["mcp-subagent-stdio".to_owned()],
+            env: vec![
+                (C::ENV_PORT.to_owned(), cfg.port.to_string()),
+                (C::ENV_TOKEN.to_owned(), cfg.token.clone()),
+                (C::ENV_PARENT_ID.to_owned(), cfg.parent_conversation_id.clone()),
             ],
         },
     }

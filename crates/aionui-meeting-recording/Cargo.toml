@@ -10,6 +10,7 @@ aionui-api-types.workspace = true
 aionui-auth.workspace = true
 aionui-shell.workspace = true
 aionui-system.workspace = true
+aionui-local-asr.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde.workspace = true
@@ -27,3 +28,4 @@ reqwest.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tempfile.workspace = true
 tower = { workspace = true, features = ["util"] }
+wiremock.workspace = true

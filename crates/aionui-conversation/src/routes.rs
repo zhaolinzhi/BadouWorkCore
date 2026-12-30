@@ -83,6 +83,18 @@ impl From<ConversationError> for ApiError {
                     "team_id": team_id,
                 })),
             ),
+            ConversationError::SubagentRuntimeRequired {
+                conversation_id,
+                parent_conversation_id,
+            } => ApiError::coded(
+                StatusCode::CONFLICT,
+                "SUBAGENT_RUNTIME_REQUIRED",
+                "This conversation is a subagent; it is driven by its parent conversation",
+                Some(serde_json::json!({
+                    "conversation_id": conversation_id,
+                    "parent_conversation_id": parent_conversation_id,
+                })),
+            ),
             ConversationError::Unprocessable { reason } => ApiError::UnprocessableEntity(reason),
             ConversationError::Internal { reason } => ApiError::Internal(reason),
             ConversationError::WorkspacePathUnavailable { path } => ApiError::WorkspacePathUnavailable(path),
