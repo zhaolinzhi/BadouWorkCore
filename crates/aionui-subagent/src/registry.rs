@@ -28,6 +28,11 @@ pub struct SubagentSlot {
     pub task: String,
     pub status: SubagentStatus,
     pub error: Option<String>,
+    /// The subagent's final output, captured when it reaches a terminal
+    /// state. Without it the parent agent learns only THAT the task finished,
+    /// never WHAT it found — so it has nothing to summarize and tends to
+    /// redo the delegated work itself.
+    pub result: Option<String>,
     pub created_at: TimestampMs,
     pub updated_at: TimestampMs,
     /// Set once a cancel was requested for this slot.
@@ -97,6 +102,25 @@ impl SubagentRegistry {
                 if slot.subagent_id == subagent_id {
                     slot.status = status;
                     slot.error = error;
+                    slot.updated_at = aionui_common::now_ms();
+                    return Some(slot.clone());
+                }
+            }
+        }
+        None
+    }
+
+    /// Store a subagent's final output on its slot; returns the updated slot
+    /// or `None` when the slot is unknown.
+    ///
+    /// Written before the terminal status transition so a waiter that wakes
+    /// up on the terminal status always sees the result attached.
+    pub async fn set_result(&self, subagent_id: &str, result: Option<String>) -> Option<SubagentSlot> {
+        let mut guard = self.lock().await;
+        for slots in guard.values_mut() {
+            for slot in slots.iter_mut() {
+                if slot.subagent_id == subagent_id {
+                    slot.result = result;
                     slot.updated_at = aionui_common::now_ms();
                     return Some(slot.clone());
                 }
@@ -195,6 +219,7 @@ mod tests {
             task: "do the thing".into(),
             status: SubagentStatus::Starting,
             error: None,
+            result: None,
             created_at: now,
             updated_at: now,
             cancel_requested: false,

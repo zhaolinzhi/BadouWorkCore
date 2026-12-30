@@ -204,6 +204,7 @@ impl SubagentService {
             task: task.clone(),
             status: SubagentStatus::Starting,
             error: None,
+            result: None,
             created_at: now,
             updated_at: now,
             cancel_requested: false,
@@ -322,18 +323,26 @@ impl SubagentService {
 
     /// Project the result into the parent conversation and move the slot to
     /// its terminal state. Single write point for terminal transitions.
+    ///
+    /// The final output is stored on the slot as well as projected into the
+    /// parent: the projection bubble is what the USER sees, while the slot
+    /// is what `subagent_wait` returns to the parent AGENT. The agent needs
+    /// the output as tool data — without it, it only learns that a task
+    /// finished, never what it found, so it cannot summarize and tends to
+    /// redo the delegated work.
     async fn finalize(&self, slot: &SubagentSlot, status: SubagentStatus, error: Option<String>) {
+        let answer = match status {
+            SubagentStatus::Completed => self
+                .conversation_port
+                .latest_assistant_text(&slot.user_id, &slot.conversation_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| "(no final message recorded)".to_owned()),
+            _ => String::new(),
+        };
         let projection_text = match status {
-            SubagentStatus::Completed => {
-                let answer = self
-                    .conversation_port
-                    .latest_assistant_text(&slot.user_id, &slot.conversation_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "(no final message recorded)".to_owned());
-                format!("[subagent:completed] {}\n\n{answer}", slot.name)
-            }
+            SubagentStatus::Completed => format!("[subagent:completed] {}\n\n{answer}", slot.name),
             SubagentStatus::Failed => {
                 let reason = error.clone().unwrap_or_else(|| "unknown error".into());
                 format!("[subagent:failed] {}\n\n{reason}", slot.name)
@@ -364,6 +373,13 @@ impl SubagentService {
                 error = %err,
                 "subagent projection insert failed; status still updated"
             );
+        }
+
+        // Store the output BEFORE the terminal transition: `subagent_wait`
+        // wakes on the terminal status, so a result written afterwards
+        // could be missed by the waiter.
+        if status == SubagentStatus::Completed {
+            self.registry.set_result(&slot.subagent_id, Some(answer.clone())).await;
         }
 
         let updated = self.registry.set_status(&slot.subagent_id, status, error.clone()).await;
@@ -610,6 +626,7 @@ impl SubagentService {
                 task: String::new(),
                 status: state.status,
                 error: None,
+                result: None,
                 created_at: now,
                 updated_at: now,
             });
@@ -619,6 +636,7 @@ impl SubagentService {
             parent_conversation_id: parent_id.to_owned(),
             enabled,
             subagents: items,
+            note: None,
         })
     }
 
@@ -634,7 +652,8 @@ impl SubagentService {
 
     /// Block until the given subagent (or all live ones when `subagent_id` is
     /// `None`) reaches a terminal state. Returns the roster snapshot taken
-    /// after the wait ends.
+    /// after the wait ends, plus a `note` telling the model what to do next
+    /// (consolidate + finish when done, wait again on timeout).
     pub async fn wait(
         &self,
         parent_conversation_id: &str,
@@ -663,10 +682,25 @@ impl SubagentService {
                     .subagent_enabled(parent_id)
                     .await
                     .unwrap_or(false);
+                // Tell the model what to do next right where it is: a bare
+                // roster leaves the follow-up behaviour to model discretion,
+                // which is where the long-running follow-up work comes from.
+                // `finished` is false on the 10-minute timeout (the parent
+                // can call wait again), so the instruction is conditional.
+                let finished = slots.iter().all(|slot| slot.is_terminal());
+                let note = if finished {
+                    "All delegated subagents reached a terminal state. Consolidate their results into a \
+                     final answer for the user and end your turn — do not start more tool calls, redo \
+                     delegated work yourself, or spawn more subagents."
+                } else {
+                    "Wait timed out; some subagents are still running. Call subagent_wait again, or report \
+                     partial results."
+                };
                 return Ok(SubagentListResponse {
                     parent_conversation_id: parent_id.to_owned(),
                     enabled,
                     subagents: items,
+                    note: Some(note.to_owned()),
                 });
             }
             tokio::time::sleep(std::time::Duration::from_millis(WAIT_POLL_INTERVAL_MS)).await;
@@ -767,6 +801,7 @@ mod tests {
             task: "summarize the repo".into(),
             status: SubagentStatus::Starting,
             error: None,
+            result: None,
             created_at: now_ms(),
             updated_at: now_ms(),
             cancel_requested: false,
@@ -774,6 +809,83 @@ mod tests {
         let prompt = build_child_prompt(&slot);
         assert!(prompt.contains("summarize the repo"));
         assert!(prompt.contains("subagent"));
+    }
+
+    #[tokio::test]
+    async fn wait_returns_a_finish_note_when_all_subagents_are_terminal() {
+        use aionui_api_types::SubagentStatus;
+
+        let port = std::sync::Arc::new(crate::test_utils::InMemoryConversationPort::default());
+        port.insert_conversation("parent-1", "user-1", "claude", "claude-sonnet", "/tmp/ws")
+            .await;
+        let service = crate::test_utils::build_test_service(port).await;
+        service
+            .registry()
+            .insert(SubagentSlot {
+                subagent_id: "done-1".into(),
+                user_id: "u".into(),
+                parent_conversation_id: "parent-1".into(),
+                conversation_id: "child-1".into(),
+                name: "done".into(),
+                title: "done".into(),
+                task: "t".into(),
+                status: SubagentStatus::Completed,
+                error: None,
+                result: None,
+                created_at: now_ms(),
+                updated_at: now_ms(),
+                cancel_requested: false,
+            })
+            .await;
+
+        let result = service.wait("parent-1", None).await.expect("wait");
+        let note = result.note.expect("a completed wait must carry a note");
+        assert!(note.contains("terminal state"), "got: {note}");
+        assert!(note.contains("final answer"), "got: {note}");
+        assert!(note.contains("end your turn"), "got: {note}");
+    }
+
+    #[tokio::test]
+    async fn wait_returns_the_subagent_output_so_the_parent_can_summarize() {
+        use aionui_api_types::SubagentStatus;
+
+        let port = std::sync::Arc::new(crate::test_utils::InMemoryConversationPort::default());
+        port.insert_conversation("parent-1", "user-1", "claude", "claude-sonnet", "/tmp/ws")
+            .await;
+        let service = crate::test_utils::build_test_service(port.clone()).await;
+        service
+            .registry()
+            .insert(SubagentSlot {
+                subagent_id: "done-1".into(),
+                user_id: "u".into(),
+                parent_conversation_id: "parent-1".into(),
+                conversation_id: "child-1".into(),
+                name: "done".into(),
+                title: "done".into(),
+                task: "t".into(),
+                status: SubagentStatus::Completed,
+                error: None,
+                result: None,
+                created_at: now_ms(),
+                updated_at: now_ms(),
+                cancel_requested: false,
+            })
+            .await;
+
+        // The registry stores the output when the child finalizes.
+        service
+            .registry()
+            .set_result("done-1", Some("the architecture uses axum".into()))
+            .await
+            .expect("result stored");
+
+        let result = service.wait("parent-1", None).await.expect("wait");
+        let item = result.subagents.first().expect("one subagent");
+        assert_eq!(
+            item.result.as_deref(),
+            Some("the architecture uses axum"),
+            "the parent agent must receive the subagent's actual output, not just its status"
+        );
     }
 
     #[test]
@@ -819,6 +931,7 @@ mod tests {
                 task: "t".into(),
                 status: SubagentStatus::Starting,
                 error: None,
+                result: None,
                 created_at: aionui_common::now_ms(),
                 updated_at: aionui_common::now_ms(),
                 cancel_requested: false,
@@ -836,6 +949,7 @@ mod tests {
                 task: "t".into(),
                 status: SubagentStatus::Completed,
                 error: None,
+                result: None,
                 created_at: aionui_common::now_ms(),
                 updated_at: aionui_common::now_ms(),
                 cancel_requested: false,

@@ -340,7 +340,9 @@ fn tool_description(name: &str) -> &'static str {
              path the subagent needs and the acceptance criteria (the subagent sees nothing else); \
              `title` (optional) is a short human-readable summary of at most 40 characters in the user's \
              language, shown in the user's task list; `name` (optional) is a display name. \
-             The call returns a subagent id right away — call `subagent_wait` to collect the results."
+             The call returns a subagent id right away — call `subagent_wait` to collect the results. \
+             Do not re-do delegated work yourself, and do not spawn further subagents for work that is \
+             already delegated: delegate once, then collect."
         }
         "subagent_status" => {
             "List this conversation's subagents with their current status. Use it to check on delegated work; \
@@ -349,7 +351,10 @@ fn tool_description(name: &str) -> &'static str {
         "subagent_wait" => {
             "Block until the given subagent (or every subagent when `subagent_id` is omitted) reaches a \
              terminal state, then return the roster with the results. Call this after spawning instead of \
-             polling or finishing the delegated work yourself."
+             polling or finishing the delegated work yourself. \
+             Once the roster shows every subagent in a terminal state, the delegation is complete: write \
+             the final answer by consolidating the subagents' results and end your turn — do not continue \
+             with more tool calls, verification work of your own, or new subagents."
         }
         _ => "",
     }
@@ -437,7 +442,17 @@ async fn handle_tool_call(
                 .and_then(|v| v.as_str())
                 .map(str::to_owned);
             match service.wait(parent_conversation_id, subagent_id.as_deref()).await {
-                Ok(roster) => serde_json::json!({ "subagents": roster.subagents }),
+                Ok(roster) => {
+                    // The `note` tells the model what to do once the roster
+                    // is complete; each entry's `result` carries the
+                    // subagent's actual output, which is what the model
+                    // needs to consolidate the delegated work.
+                    let mut payload = serde_json::json!({ "subagents": roster.subagents });
+                    if let Some(note) = roster.note.as_deref() {
+                        payload["note"] = serde_json::Value::String(note.to_owned());
+                    }
+                    payload
+                }
                 Err(err) => return tool_error_response(request.id, &err),
             }
         }
@@ -513,6 +528,20 @@ mod tests {
         assert!(description.contains("subagent_wait"), "got: {description}");
         assert!(description.contains("title"), "got: {description}");
         assert!(description.contains("self-contained"), "got: {description}");
+        // The parent agent must not re-do or re-delegate delegated work.
+        assert!(description.contains("already delegated"), "got: {description}");
+    }
+
+    #[test]
+    fn wait_description_tells_the_model_to_finish_after_terminal_states() {
+        // Without this, the model keeps churning after the roster returns:
+        // observed behaviour was long-running follow-up work (or no summary
+        // at all) instead of a consolidated final answer.
+        let description = tool_description("subagent_wait");
+        assert!(description.contains("terminal state"), "got: {description}");
+        assert!(description.contains("final answer"), "got: {description}");
+        assert!(description.contains("end your turn"), "got: {description}");
+        assert!(description.contains("new subagents"), "got: {description}");
     }
 
     #[tokio::test]

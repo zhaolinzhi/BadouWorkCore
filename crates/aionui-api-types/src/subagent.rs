@@ -37,6 +37,7 @@ This conversation can delegate independent pieces of work to background subagent
   - `title` (optional): a short human-readable summary of at most 40 characters, in the user's language. It is shown in the user's task list.
   - `name` (optional): a display name for the subagent.
 - The call returns immediately with a subagent id. Call `subagent_wait` (with no argument it waits for every subagent) to collect the results, then summarize them for the user.
+- `subagent_wait` returns each subagent's final output in its `result` field. Once every subagent is in a terminal state, the delegation is over: consolidate the returned results into one final answer for the user and end your turn. Do not start more tool calls, do not redo the delegated work yourself, and do not spawn further subagents for it.
 - Keep single trivial steps yourself; delegate only work that genuinely benefits from parallelism.";
 
 /// Stdio connection config for the subagent session MCP server.
@@ -159,8 +160,8 @@ pub struct SubagentItem {
     pub parent_conversation_id: String,
     pub conversation_id: String,
     pub name: String,
-    /// Short display title for the task (may equal `task` when the parent
-    /// agent did not supply one).
+    /// Short display title (may equal `task` when the parent agent did not
+    /// supply one).
     #[serde(default)]
     pub title: String,
     /// The spawn task description (what the parent asked for).
@@ -169,6 +170,13 @@ pub struct SubagentItem {
     /// Last known error message (failed/cancelled only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The subagent's final output (completed only).
+    ///
+    /// This is what the parent agent needs to summarize the delegated work:
+    /// without it `subagent_wait` only reports that a task finished, not what
+    /// it found, and the parent has no material to consolidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
     pub created_at: aionui_common::TimestampMs,
     pub updated_at: aionui_common::TimestampMs,
 }
@@ -218,6 +226,11 @@ pub struct SubagentListResponse {
     /// Whether the conversation's agent currently has the `subagent_*` tools.
     pub enabled: bool,
     pub subagents: Vec<SubagentItem>,
+    /// Guidance for the model that called the tool, e.g. what to do once
+    /// every subagent reached a terminal state (consolidate and end the
+    /// turn) or on a wait timeout. `None` for plain roster listings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// Response for `POST /api/conversations/{id}/subagents/{subagentId}/cancel`.
@@ -249,6 +262,27 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let parsed: SubagentMcpStdioConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, parsed);
+    }
+
+    /// The delegation instructions must tell the model to STOP once the
+    /// delegated work is done. Without this the parent agent keeps
+    /// executing follow-up work (or ends without any summary) after the
+    /// subagents completed — the observed failure mode.
+    #[test]
+    fn delegation_instructions_require_a_consolidated_final_answer() {
+        let instructions = SUBAGENT_DELEGATION_INSTRUCTIONS;
+        assert!(
+            instructions.contains("subagent_wait"),
+            "the model must be told to collect the results: {instructions}"
+        );
+        assert!(
+            instructions.contains("consolidate"),
+            "the model must be told to consolidate the results: {instructions}"
+        );
+        assert!(
+            instructions.contains("end your turn"),
+            "the model must be told to end its turn: {instructions}"
+        );
     }
 
     /// Mirror of the team-side 64-char regression (ELECTRON-1JY): wire-level

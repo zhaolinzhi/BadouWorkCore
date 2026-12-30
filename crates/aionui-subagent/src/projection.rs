@@ -13,6 +13,7 @@ pub fn item_from_slot(slot: &SubagentSlot) -> aionui_api_types::SubagentItem {
         task: slot.task.clone(),
         status: slot.status,
         error: slot.error.clone(),
+        result: slot.result.clone(),
         created_at: slot.created_at,
         updated_at: slot.updated_at,
     }
