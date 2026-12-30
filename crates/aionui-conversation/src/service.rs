@@ -55,6 +55,7 @@ use crate::convert::{
 };
 use crate::error::ConversationError;
 use crate::session_context::{AionrsRuntimePermissionSeed, SessionContextBuilder};
+use crate::skill_injection::prepend_skill_injection;
 use crate::skill_resolver::SkillResolver;
 use crate::skill_snapshot::{backfill_skills_if_missing, compute_initial_skills};
 use crate::turn_orchestrator::{ConversationTurnOrchestrator, ConversationTurnStatus, TurnStartInput};
@@ -3461,11 +3462,17 @@ impl ConversationService {
         self.ensure_workspace_skill_links(&row, &build_opts).await;
         let stored_workspace = build_opts.context.workspace.stored_path.clone();
 
+        // The persisted user message keeps the text the user typed; only the
+        // copy handed to the agent carries the requested skills.
+        let agent_content = self
+            .agent_content_with_skills(user_id, &resolved.content, &req.inject_skills)
+            .await;
+
         let user_msg_id_ret = user_msg_id.clone();
         ConversationTurnOrchestrator::new(self.clone(), Arc::clone(task_manager)).spawn_user_turn(TurnStartInput {
             user_id: user_id.to_owned(),
             conversation: row,
-            content: resolved.content,
+            content: agent_content,
             files: resolved.files,
             inject_skills: req.inject_skills,
             required_runtime_mode: None,
@@ -3583,11 +3590,16 @@ impl ConversationService {
         self.ensure_workspace_skill_links(&row, &build_opts).await;
         let stored_workspace = build_opts.context.workspace.stored_path.clone();
         let conversation_id = request.conversation_id.clone();
+        // The turn's own message stays as the caller wrote it; only the copy
+        // handed to the agent carries the requested skills.
+        let agent_content = self
+            .agent_content_with_skills(&request.user_id, &request.content, &request.inject_skills)
+            .await;
         let result = ConversationTurnOrchestrator::new(self.clone(), self.task_manager.clone())
             .run_user_turn(TurnStartInput {
                 user_id: request.user_id,
                 conversation: row,
-                content: request.content,
+                content: agent_content,
                 files: request.files,
                 inject_skills: request.inject_skills,
                 required_runtime_mode: request.required_runtime_mode,
@@ -4295,6 +4307,31 @@ impl ConversationService {
 
     pub(crate) fn skill_resolver(&self) -> Arc<dyn SkillResolver> {
         Arc::clone(&self.skill_resolver)
+    }
+
+    /// Build the agent-facing message content for a turn that requests extra
+    /// skills via `inject_skills`.
+    ///
+    /// A conversation's `extra.skills` snapshot is frozen at creation time, so
+    /// a skill imported afterwards is invisible to the session's skill index.
+    /// Resolving the requested skills here injects their instructions straight
+    /// into the turn, which is what makes a freshly imported skill usable
+    /// without re-creating the conversation.
+    ///
+    /// Unresolvable skills are skipped: a missing skill must not fail the
+    /// message the user actually typed.
+    async fn agent_content_with_skills(&self, user_id: &str, content: &str, skill_names: &[String]) -> String {
+        if skill_names.is_empty() {
+            return content.to_owned();
+        }
+        let loaded = self
+            .skill_resolver
+            .load_skill_bodies_for_user(user_id, skill_names)
+            .await;
+        if loaded.is_empty() {
+            return content.to_owned();
+        }
+        prepend_skill_injection(content, &loaded)
     }
 
     /// Backfill `extra.skills` if the row predates the snapshot model.

@@ -1088,6 +1088,7 @@ mod tests {
                 .map(|name| LoadedAgentSkill {
                     name: name.clone(),
                     body: format!("{name} body"),
+                    path: None,
                 })
                 .collect()
         }

@@ -14,6 +14,10 @@ use tracing::warn;
 pub struct LoadedAgentSkill {
     pub name: String,
     pub body: String,
+    /// Directory the skill was loaded from (the folder holding `SKILL.md`).
+    /// Skills routinely reference sibling files (`references/*.md`), so the
+    /// consumer needs the directory to hand the agent a resolvable path.
+    pub path: Option<String>,
 }
 
 #[async_trait]
@@ -71,6 +75,7 @@ async fn load_resolved_skill_bodies(skills: &[ResolvedAgentSkill]) -> Vec<Loaded
             Ok(content) => loaded.push(LoadedAgentSkill {
                 name: skill.name.clone(),
                 body: extract_skill_body(&content),
+                path: Some(skill.source_path.to_string_lossy().into_owned()),
             }),
             Err(e) => {
                 warn!(
